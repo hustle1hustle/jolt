@@ -12,8 +12,11 @@ name = "uniffi-bindgen"
 path = "uniffi-bindgen.rs"
 
 [dependencies]
-guest = { package = "booking-spend-guest", path = "../examples/booking-spend/guest" }
-jolt-sdk = { workspace = true, features = ["host"] }
+# Hidden-amount guest: amount + notary signature are jolt::TrustedAdvice private
+# witnesses; the verifier gets only a commitment. Requires the `zk` feature
+# (BlindFold) on jolt-sdk to actually hide the trace + commitment.
+guest = { package = "booking-spend-zk-guest", path = "../examples/booking-spend-zk/guest" }
+jolt-sdk = { workspace = true, features = ["host", "zk"] }
 # host feature registers the secp256k1 / sha2 inline instruction expanders with
 # the ELF decoder — without them, decoding the precompiled guest ELF fails with
 # UnsupportedInstruction on the inline opcodes.

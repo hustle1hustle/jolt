@@ -3602,7 +3602,7 @@ dependencies = [
 name = "jolt-mobile"
 version = "0.1.0"
 dependencies = [
- "booking-spend-guest",
+ "booking-spend-zk-guest",
  "common",
  "hex",
  "jolt-inlines-secp256k1",

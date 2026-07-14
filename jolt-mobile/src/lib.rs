@@ -9,9 +9,10 @@ use std::time::Instant;
 
 use guest::{
     build_prover_booking_spend_over, build_verifier_booking_spend_over,
-    preprocess_prover_booking_spend_over, preprocess_shared_booking_spend_over,
-    preprocess_verifier_booking_spend_over,
+    commit_trusted_advice_booking_spend_over, preprocess_prover_booking_spend_over,
+    preprocess_shared_booking_spend_over, preprocess_verifier_booking_spend_over,
 };
+use jolt_sdk::TrustedAdvice;
 
 uniffi::setup_scaffolding!();
 
@@ -60,32 +61,55 @@ pub fn prove_booking_spend(
 
     let shared = preprocess_shared_booking_spend_over(&mut program).unwrap();
     let prover_pp = preprocess_prover_booking_spend_over(shared.clone());
+    // ZK: verifier preprocessing carries the BlindFold setup (hiding).
     let verifier_pp = preprocess_verifier_booking_spend_over(
         shared,
         prover_pp.generators.to_verifier_setup(),
-        None,
+        Some(prover_pp.blindfold_setup()),
     );
 
-    let prove = build_prover_booking_spend_over(program, prover_pp);
+    // Commit the PRIVATE witnesses (amount + signature). The verifier gets only
+    // this commitment, never the values.
+    let (ta_commitment, ta_hint) = commit_trusted_advice_booking_spend_over(
+        TrustedAdvice::new(amount_cents),
+        TrustedAdvice::new(r),
+        TrustedAdvice::new(s),
+        &prover_pp,
+    );
+    let verifier_ta_commitment = ta_commitment.map(
+        <jolt_sdk::PCS as jolt_sdk::ProofCommitmentScheme<jolt_sdk::F>>::commitment_into_verifier,
+    );
+
+    let prove = build_prover_booking_spend_over(program, prover_pp.clone());
     let verify = build_verifier_booking_spend_over(verifier_pp);
 
     let t0 = Instant::now();
-    let (output, proof, io) = prove(amount_cents, threshold_cents, subject, server_tag, r, s, q);
+    let (output, proof, io) = prove(
+        TrustedAdvice::new(amount_cents),
+        threshold_cents,
+        subject,
+        server_tag,
+        q,
+        TrustedAdvice::new(r),
+        TrustedAdvice::new(s),
+        ta_commitment,
+        ta_hint,
+    );
     let prove_ms = t0.elapsed().as_millis() as u64;
     let cycles = proof.trace_length as u64;
     let panicked = io.panic;
 
+    // Verify WITHOUT the amount / signature — only the public inputs + the
+    // commitment. The verifier never learns the amount.
     let t1 = Instant::now();
     let verified = verify(
-        amount_cents,
         threshold_cents,
         subject,
         server_tag,
-        r,
-        s,
         q,
         output,
         panicked,
+        verifier_ta_commitment,
         proof,
     );
     let verify_ms = t1.elapsed().as_millis() as u64;
@@ -144,7 +168,7 @@ pub fn prove_booking_spend_ffi(
 mod tests {
     use super::*;
 
-    const ELF_PATH: &str = "/tmp/jolt-guest-targets/booking-spend-guest-booking_spend_over/riscv64imac-unknown-none-elf/release/booking-spend-guest";
+    const ELF_PATH: &str = "/tmp/jolt-guest-targets/booking-spend-zk-guest-booking_spend_over/riscv64imac-unknown-none-elf/release/booking-spend-zk-guest";
     const NOTARY_PRIV: &str =
         "8578c853bb4c3869df05defeeec0b0bca33ceed56cc028915c706d921b7af894";
 
