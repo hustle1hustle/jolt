@@ -70,6 +70,8 @@ members = [
   "examples/secp256k1-ecdsa-verify/guest",
   "examples/booking-spend",
   "examples/booking-spend/guest",
+  "examples/booking-spend-zk",
+  "examples/booking-spend-zk/guest",
   "jolt-mobile",
   "examples/p256-ecdsa-verify",
   "examples/p256-ecdsa-verify/guest",
