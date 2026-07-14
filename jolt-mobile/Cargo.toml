@@ -1,0 +1,30 @@
+[package]
+name = "jolt-mobile"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+name = "jolt_mobile"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+guest = { package = "booking-spend-guest", path = "../examples/booking-spend/guest" }
+jolt-sdk = { workspace = true, features = ["host"] }
+# host feature registers the secp256k1 / sha2 inline instruction expanders with
+# the ELF decoder — without them, decoding the precompiled guest ELF fails with
+# UnsupportedInstruction on the inline opcodes.
+jolt-inlines-secp256k1 = { workspace = true, features = ["host"] }
+jolt-inlines-sha2 = { workspace = true, features = ["host"] }
+common = { path = "../common" }
+uniffi = { version = "0.28", features = ["cli"] }
+
+[package.metadata.cargo-machete]
+ignored = ["jolt-inlines-secp256k1", "jolt-inlines-sha2"]
+
+[dev-dependencies]
+k256 = { version = "0.13", features = ["ecdsa"] }
+hex = "0.4"
