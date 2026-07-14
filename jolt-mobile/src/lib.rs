@@ -99,6 +99,18 @@ pub fn prove_booking_spend(
     let cycles = proof.trace_length as u64;
     let panicked = io.panic;
 
+    // Opt-in proof-size measurement (env-gated so shipping behaviour is
+    // unchanged). Writes the serialized proof + commitment and prints their
+    // sizes — the bytes a verifier actually consumes.
+    if std::env::var("JOLT_PROOF_SIZE").is_ok() {
+        let _ = jolt_sdk::serialize_and_print_size("proof", "/tmp/booking-proof.bin", &proof);
+        let _ = jolt_sdk::serialize_and_print_size(
+            "ta_commitment",
+            "/tmp/booking-ta-commitment.bin",
+            &verifier_ta_commitment,
+        );
+    }
+
     // Verify WITHOUT the amount / signature — only the public inputs + the
     // commitment. The verifier never learns the amount.
     let t1 = Instant::now();
