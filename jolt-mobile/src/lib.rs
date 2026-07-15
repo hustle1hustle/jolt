@@ -21,7 +21,7 @@ uniffi::setup_scaffolding!();
 
 /// Result of an on-device proof attempt (exposed to Swift).
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct ProofResult {
+pub struct TravelProof {
     /// True iff the proof verifies AND the guest did not panic — i.e. both notary
     /// signatures checked out AND the summed spend > threshold, in zero knowledge.
     pub valid: bool,
@@ -61,7 +61,7 @@ pub fn prove_travel_spend(
     r_b: [u64; 4],
     s_b: [u64; 4],
     q: [u64; 8],
-) -> ProofResult {
+) -> TravelProof {
     let mem = common::jolt_device::MemoryConfig {
         heap_size: 131072,
         ..Default::default()
@@ -132,7 +132,7 @@ pub fn prove_travel_spend(
     );
     let verify_ms = t1.elapsed().as_millis() as u64;
 
-    ProofResult {
+    TravelProof {
         valid: verified && !panicked,
         cycles,
         prove_ms,
@@ -159,7 +159,7 @@ pub fn prove_travel_spend_ffi(
     sig_a: Vec<u8>,
     sig_b: Vec<u8>,
     pubkey_xy: Vec<u8>,
-) -> ProofResult {
+) -> TravelProof {
     let subject: [u8; 20] = subject.as_slice().try_into().expect("subject must be 20 bytes");
     let tag_a: [u8; 8] = tag_a.as_slice().try_into().expect("tag_a must be 8 bytes");
     let tag_b: [u8; 8] = tag_b.as_slice().try_into().expect("tag_b must be 8 bytes");
