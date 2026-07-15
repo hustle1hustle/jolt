@@ -72,6 +72,8 @@ members = [
   "examples/booking-spend/guest",
   "examples/booking-spend-zk",
   "examples/booking-spend-zk/guest",
+  "examples/travel-spend-zk",
+  "examples/travel-spend-zk/guest",
   "jolt-mobile",
   "examples/p256-ecdsa-verify",
   "examples/p256-ecdsa-verify/guest",
