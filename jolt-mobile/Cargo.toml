@@ -16,7 +16,7 @@ path = "uniffi-bindgen.rs"
 # jolt::TrustedAdvice private witnesses; the verifier gets only a commitment.
 # Proves airbnb+booking travel spend > threshold, hiding both amounts and the
 # total. Requires the `zk` feature (BlindFold) to hide the trace + commitment.
-guest = { package = "travel-spend-zk-guest", path = "../examples/travel-spend-zk/guest" }
+guest = { package = "hotel-tier-zk-guest", path = "../examples/hotel-tier-zk/guest" }
 jolt-sdk = { workspace = true, features = ["host", "zk"] }
 # host feature registers the secp256k1 / sha2 inline instruction expanders with
 # the ELF decoder — without them, decoding the precompiled guest ELF fails with

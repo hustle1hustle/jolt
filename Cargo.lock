@@ -2958,6 +2958,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotel-tier-zk"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hotel-tier-zk-guest",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "hotel-tier-zk-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3604,11 +3627,11 @@ version = "0.1.0"
 dependencies = [
  "common",
  "hex",
+ "hotel-tier-zk-guest",
  "jolt-inlines-secp256k1",
  "jolt-inlines-sha2",
  "jolt-sdk",
  "k256",
- "travel-spend-zk-guest",
  "uniffi",
 ]
 
