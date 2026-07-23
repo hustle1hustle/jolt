@@ -115,6 +115,46 @@ pub fn prove_hotel_tier(
     JoltProof { valid: verified && !panicked, cycles, prove_ms, verify_ms }
 }
 
+/// UniFFI entry point for REAL data: prove the hotel-tier predicate over a set of
+/// stays (per-stay amount + nights), a notary signature over the whole set, and
+/// public thresholds. Amounts/nights/sig stay private; verifier sees only the
+/// public inputs + the commitment.
+///
+/// * `amounts_cents` / `nights` – up to 16 entries each (padded with 0 to 16).
+/// * `sig`       – 64 bytes, notary secp256k1 sig `r(32 BE) ‖ s(32 BE)` over
+///                 SHA256(amounts[16×8 LE] ‖ nights[16×8 LE] ‖ subject ‖ tag).
+/// * `pubkey_xy` – 64 bytes notary pubkey `X(32 BE) ‖ Y(32 BE)`.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn prove_hotel_tier_ffi(
+    elf: Vec<u8>,
+    amounts_cents: Vec<u64>,
+    nights: Vec<u64>,
+    subject: Vec<u8>,
+    tag: Vec<u8>,
+    per_night_min: u64,
+    min_stays: u64,
+    sig: Vec<u8>,
+    pubkey_xy: Vec<u8>,
+) -> JoltProof {
+    let mut amounts = [0u64; N];
+    let mut nts = [0u64; N];
+    for (i, v) in amounts_cents.into_iter().take(N).enumerate() { amounts[i] = v; }
+    for (i, v) in nights.into_iter().take(N).enumerate() { nts[i] = v; }
+    let subject: [u8; 20] = subject.as_slice().try_into().expect("subject must be 20 bytes");
+    let tag: [u8; 8] = tag.as_slice().try_into().expect("tag must be 8 bytes");
+    assert_eq!(sig.len(), 64, "sig must be 64 bytes (r||s)");
+    assert_eq!(pubkey_xy.len(), 64, "pubkey must be 64 bytes (X||Y)");
+
+    let r = be_to_limbs(&sig[0..32]);
+    let s = be_to_limbs(&sig[32..64]);
+    let mut q = [0u64; 8];
+    q[0..4].copy_from_slice(&be_to_limbs(&pubkey_xy[0..32]));
+    q[4..8].copy_from_slice(&be_to_limbs(&pubkey_xy[32..64]));
+
+    prove_hotel_tier(&elf, amounts, nts, subject, tag, q, per_night_min, min_stays, r, s)
+}
+
 /// Baked demo booking set + notary signature (over the placeholder key). Lets the
 /// device benchmark the real hotel-tier prover with no notary / no login flow.
 /// Demo: 5 stays at $200/$160/$250/$100/$180 per night → avg $180, 4 stays >$150.
