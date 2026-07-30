@@ -24,6 +24,7 @@ keywords = ["SNARK", "cryptography", "proofs"]
 
 [workspace]
 members = [
+  "rep-bundle",
   "crates/jolt-claims",
   "crates/jolt-claims-derive",
   "crates/jolt-akita",

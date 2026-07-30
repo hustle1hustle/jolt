@@ -15,6 +15,23 @@ tracing.workspace = true
 guest = { package = "hotel-tier-zk-guest", path = "./guest" }
 k256 = { version = "0.13", features = ["ecdsa"] }
 hex = "0.4"
+bincode.workspace = true
+serde.workspace = true
+sha2.workspace = true
+libc = "0.2"
+rep-bundle = { path = "../../rep-bundle" }
+
+[[bin]]
+name = "hotel-tier-zk"
+path = "src/main.rs"
+
+[[bin]]
+name = "urs-gen"
+path = "src/bin/urs_gen.rs"
+
+[[bin]]
+name = "partner-verify"
+path = "src/bin/partner_verify.rs"
 
 [package.metadata.cargo-machete]
 ignored = ["jolt-inlines-secp256k1", "jolt-inlines-sha2"]

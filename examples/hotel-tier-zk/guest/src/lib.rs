@@ -1,25 +1,34 @@
 #![cfg_attr(feature = "guest", no_std)]
 
-//! REP × Jolt — HOTEL-TIER predicate (partner requirement "hotel rooms > $150/night").
+//! REP × Jolt — ELITE TIER predicate (JMPR partner: "Hotel Rooms >$150/night"
+//! qualification + the "Stay 4 Pay 3" / "Stay 5 Pay 4" benefit).
 //!
 //! Proves, over a set of hotel bookings whose per-booking amounts and night
 //! counts are ALL private, a compound tier predicate — revealing only pass/fail:
-//!   1. the AVERAGE nightly rate exceeds the threshold  (Σamount > min · Σnights),
-//!   2. AND at least `min_stays` individual stays each exceed the threshold
-//!      (count of i with amount_i > min · nights_i  >=  min_stays),
+//!   1. the member's TOP-K stays by nightly rate average above a bar
+//!      (Σ of the k highest per-stay rates  >  top_k_sum_min),
+//!   2. AND at least `min_long_stays` stays run `min_nights` nights or longer,
 //! while a SINGLE notary secp256k1 signature attests the whole booking set.
 //!
-//! Why this needs a zkVM (not commitments + Bulletproofs): part (1), the
-//! average, cross-multiplies to a LINEAR relation and would be a Bulletproof on
-//! its own. Part (2) is the arbitrary-logic piece — a per-stay comparison →
-//! indicator bit → count → threshold, where WHICH stays qualify stays hidden —
-//! plus verifying the notary signature over the reconstructed set in-circuit.
-//! That branching/counting over private data is what earns the zkVM.
+//! Why this needs a zkVM (not commitments + Bulletproofs) — and note this is a
+//! STRONGER claim than the flat-average version this replaces:
+//!   * A flat average cross-multiplies to a LINEAR relation (Σamount > bar·Σnights)
+//!     and is therefore just a Bulletproof — it earns the zkVM nothing. It is also
+//!     a poor signal: one long cheap stay drags it to the floor.
+//!   * TOP-K requires SELECTING the k largest of private values — data-dependent
+//!     control flow, i.e. a sort. A linear commitment scheme cannot pick the top k
+//!     without revealing which they are.
+//!   * The per-stay rate is an integer DIVISION amount_i / nights_i on private
+//!     data — not expressible as a linear relation over commitments.
+//!   * Counting which stays are "long" hides WHICH ones qualify.
+//!   * All of it is bound to a stock SHA-256 + secp256k1 ECDSA notary signature
+//!     verified in-circuit. Real notaries/TLSNotary emit exactly that; making it
+//!     commitment-friendly would need BBS+/CL signatures instead.
 //!
 //! Amounts/nights/signature are `jolt::TrustedAdvice` (private); the `zk`
 //! (BlindFold) feature hides the trace + commitment. Public: subject, tag, notary
-//! key, the threshold (per_night_min), and min_stays. Unused booking slots are 0
-//! and fold harmlessly into the hash, the sums, and the count.
+//! key, and the four thresholds. Unused booking slots are 0: they hash in, rate to
+//! 0 so they never win a top-k slot ahead of a real stay, and never count as long.
 
 use core::ops::Deref;
 
@@ -36,8 +45,10 @@ fn hotel_tier_over(
     subject: [u8; 20],                      // public — identity binding
     tag: [u8; 8],                           // public, e.g. b"hotel\0\0\0"
     q: [u64; 8],                            // public — notary pubkey
-    per_night_min: u64,                     // public — 15000 ($150) / 30000 ($300)
-    min_stays: u64,                         // public — e.g. 3
+    top_k: u64,                             // public — e.g. 3
+    top_k_sum_min: u64,                     // public — Σ of top-k rates must EXCEED this (cents)
+    min_nights: u64,                        // public — a "long stay" is >= this many nights
+    min_long_stays: u64,                    // public — need at least this many long stays
     r: jolt::TrustedAdvice<[u64; 4]>,       // private — notary sig
     s: jolt::TrustedAdvice<[u64; 4]>,
 ) {
@@ -73,29 +84,57 @@ fn hotel_tier_over(
     let q = Secp256k1Point::from_u64_arr(&q).unwrap_or_spoil_proof();
     ecdsa_verify(z, r, s, q).unwrap_or_spoil_proof();
 
-    // In-circuit aggregation + per-stay counting — the arbitrary logic that needs
-    // the zkVM. Unused slots (0,0) never qualify (0 > 0 is false) and add nothing.
-    let mut total: u64 = 0;
-    let mut total_nights: u64 = 0;
-    let mut qualifying: u64 = 0;
-    let mut i = 0usize;
+    // Thresholds must be sane, else the predicate is vacuous.
+    (top_k > 0 && top_k <= N as u64 && min_nights > 0)
+        .then_some(())
+        .unwrap_or_spoil_proof();
+
+    // Per-stay integer nightly rate, cents/night. A DIVISION on private data:
+    // trivial in a zkVM, not a linear relation over commitments.
+    let mut rates = [0u64; N];
+    i = 0;
     while i < N {
-        total = total.wrapping_add(amounts[i]);
-        total_nights = total_nights.wrapping_add(nights[i]);
-        // nightly rate > threshold  ⟺  amount > threshold · nights  (no division)
-        if amounts[i] > per_night_min.wrapping_mul(nights[i]) {
-            qualifying = qualifying.wrapping_add(1);
-        }
+        rates[i] = if nights[i] > 0 { amounts[i] / nights[i] } else { 0 };
         i += 1;
     }
 
-    (total_nights > 0).then_some(()).unwrap_or_spoil_proof();
-    // (1) average nightly rate > threshold — linear, rides along for free
-    (total > per_night_min.wrapping_mul(total_nights))
+    // (1) TOP-K by repeated max — the selection/sort over private values that a
+    // linear scheme cannot do. Which stays win the top-k slots never leaves here.
+    let mut used = [false; N];
+    let mut top_sum: u64 = 0;
+    let mut picked: u64 = 0;
+    while picked < top_k {
+        let mut best: u64 = 0;
+        let mut best_i: usize = N; // sentinel
+        let mut j = 0usize;
+        while j < N {
+            // `>=` so an unused slot is always selected even when every rate is 0
+            if !used[j] && rates[j] >= best {
+                best = rates[j];
+                best_i = j;
+            }
+            j += 1;
+        }
+        (best_i < N).then_some(()).unwrap_or_spoil_proof();
+        used[best_i] = true;
+        top_sum = top_sum.wrapping_add(best);
+        picked += 1;
+    }
+    (top_sum > top_k_sum_min).then_some(()).unwrap_or_spoil_proof();
+
+    // (2) Long-stay count — "Stay 4 Pay 3" / "Stay 5 Pay 4" eligibility, hiding
+    // WHICH stays are the long ones. amounts[i] > 0 keeps padding slots out.
+    let mut long_stays: u64 = 0;
+    i = 0;
+    while i < N {
+        if nights[i] >= min_nights && amounts[i] > 0 {
+            long_stays = long_stays.wrapping_add(1);
+        }
+        i += 1;
+    }
+    (long_stays >= min_long_stays)
         .then_some(())
         .unwrap_or_spoil_proof();
-    // (2) at least min_stays stays each above the nightly threshold — the zkVM part
-    (qualifying >= min_stays).then_some(()).unwrap_or_spoil_proof();
 }
 
 fn digest_to_scalar(d: &[u8; 32]) -> [u64; 4] {

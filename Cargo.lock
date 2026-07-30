@@ -2961,12 +2961,17 @@ dependencies = [
 name = "hotel-tier-zk"
 version = "0.1.0"
 dependencies = [
+ "bincode 2.0.1",
  "hex",
  "hotel-tier-zk-guest",
  "jolt-inlines-secp256k1",
  "jolt-inlines-sha2",
  "jolt-sdk",
  "k256",
+ "libc",
+ "rep-bundle",
+ "serde",
+ "sha2 0.11.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3625,6 +3630,7 @@ dependencies = [
 name = "jolt-mobile"
 version = "0.1.0"
 dependencies = [
+ "bincode 2.0.1",
  "common",
  "hex",
  "hotel-tier-zk-guest",
@@ -3632,6 +3638,8 @@ dependencies = [
  "jolt-inlines-sha2",
  "jolt-sdk",
  "k256",
+ "libc",
+ "rep-bundle",
  "uniffi",
 ]
 
@@ -5599,6 +5607,20 @@ name = "regex-syntax"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
+
+[[package]]
+name = "rep-bundle"
+version = "0.1.0"
+dependencies = [
+ "ark-bn254 0.5.0 (git+https://github.com/a16z/arkworks-algebra?branch=dev%2Ftwist-shout)",
+ "ark-ec 0.5.0 (git+https://github.com/a16z/arkworks-algebra?branch=dev%2Ftwist-shout)",
+ "ark-ff 0.5.0 (git+https://github.com/a16z/arkworks-algebra?branch=dev%2Ftwist-shout)",
+ "bincode 2.0.1",
+ "dory-pcs",
+ "hex",
+ "serde",
+ "sha2 0.11.0",
+]
 
 [[package]]
 name = "reth-codecs"

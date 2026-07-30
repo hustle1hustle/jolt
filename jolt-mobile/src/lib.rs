@@ -29,6 +29,70 @@ pub struct JoltProof {
     pub cycles: u64,
     pub prove_ms: u64,
     pub verify_ms: u64,
+    /// Resident size in bytes: `peak` is sampled across the proving window,
+    /// `before` is the value just before proving starts. Both are process-wide
+    /// (on iOS that includes UI/WebKit/TLSN), so the DELTA is the figure that
+    /// describes the prover itself.
+    pub peak_rss_bytes: u64,
+    pub rss_before_bytes: u64,
+    /// The serialized `ProofBundle` — the artifact a partner downloads and
+    /// verifies. Empty only if serialization failed. Roughly 79 KB.
+    ///
+    /// Without this the proof never leaves the process: `verify()` consumes it
+    /// and all the caller gets is a boolean, i.e. the app asserting something
+    /// about itself rather than an artifact anyone else can check.
+    pub bundle: Vec<u8>,
+}
+
+/// CURRENT resident size of this process, in bytes.
+///
+/// NOT `getrusage(ru_maxrss)`: that is a high-water mark which never decreases,
+/// so in a long-lived app that already peaked during the WebKit login / TLSN work
+/// the prover's allocations stay under the old mark and the delta reads as zero.
+/// `MACH_TASK_BASIC_INFO.resident_size` is the live value, which a sampler can
+/// peak over the proving window.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn current_rss_bytes() -> u64 {
+    const MACH_TASK_BASIC_INFO: u32 = 20;
+    const MACH_TASK_BASIC_INFO_COUNT: u32 = 12; // sizeof(struct) / sizeof(natural_t)
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MachTaskBasicInfo {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        user_time: [i32; 2],
+        system_time: [i32; 2],
+        policy: i32,
+        suspend_count: i32,
+    }
+
+    extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, out: *mut i32, count: *mut u32) -> i32;
+    }
+
+    unsafe {
+        let mut info = MachTaskBasicInfo::default();
+        let mut count = MACH_TASK_BASIC_INFO_COUNT;
+        let rc = task_info(
+            mach_task_self_,
+            MACH_TASK_BASIC_INFO,
+            &mut info as *mut _ as *mut i32,
+            &mut count,
+        );
+        if rc != 0 { 0 } else { info.resident_size }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn current_rss_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()))
+        .map(|pages| pages * 4096)
+        .unwrap_or(0)
 }
 
 /// 32 big-endian bytes → `[u64; 4]` little-endian limb order.
@@ -57,11 +121,18 @@ pub fn prove_hotel_tier(
     subject: [u8; 20],
     tag: [u8; 8],
     q: [u64; 8],
-    per_night_min: u64,
-    min_stays: u64,
+    top_k: u64,
+    top_k_sum_min: u64,
+    min_nights: u64,
+    min_long_stays: u64,
     r: [u64; 4],
     s: [u64; 4],
 ) -> JoltProof {
+    // The deterministic URS must exist BEFORE preprocessing: otherwise dory-pcs
+    // samples generators from OsRng on THIS device and no verifier anywhere can
+    // reproduce them, making the proof unverifiable off-device by construction.
+    rep_bundle::urs::ensure_cached(rep_bundle::urs::DEFAULT_MAX_LOG_N);
+
     let mem = common::jolt_device::MemoryConfig { heap_size: 131072, ..Default::default() };
     let mut program = jolt_sdk::guest::program::Program::new(elf, &mem);
 
@@ -87,6 +158,22 @@ pub fn prove_hotel_tier(
     let prove = build_prover_hotel_tier_over(program, prover_pp.clone());
     let verify = build_verifier_hotel_tier_over(verifier_pp);
 
+    // Sample resident size across the proving window so the reported peak is
+    // actually attributable to the prover rather than to whatever the app did earlier.
+    let rss_before_bytes = current_rss_bytes();
+    let sampler_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sampled_peak = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rss_before_bytes));
+    let sampler = {
+        let stop = sampler_stop.clone();
+        let peak = sampled_peak.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                peak.fetch_max(current_rss_bytes(), std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            peak.fetch_max(current_rss_bytes(), std::sync::atomic::Ordering::Relaxed);
+        })
+    };
     let t0 = Instant::now();
     let (output, proof, io) = prove(
         TrustedAdvice::new(amounts),
@@ -94,25 +181,74 @@ pub fn prove_hotel_tier(
         subject,
         tag,
         q,
-        per_night_min,
-        min_stays,
+        top_k,
+        top_k_sum_min,
+        min_nights,
+        min_long_stays,
         TrustedAdvice::new(r),
         TrustedAdvice::new(s),
         ta_commitment,
         ta_hint,
     );
     let prove_ms = t0.elapsed().as_millis() as u64;
+    sampler_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = sampler.join();
+    let peak_rss_bytes_v = sampled_peak.load(std::sync::atomic::Ordering::Relaxed);
     let cycles = proof.trace_length as u64;
     let panicked = io.panic;
 
+    // Serialize BEFORE verify(), which consumes `proof`.
+    let cfg = rep_bundle::bincode_config();
+    let proof_bytes = bincode::serde::encode_to_vec(&proof, cfg).unwrap_or_default();
+    let ta_commitment_bytes =
+        bincode::serde::encode_to_vec(&verifier_ta_commitment, cfg).unwrap_or_default();
+    let program = rep_bundle::ProgramDescriptor {
+        elf_sha256: rep_bundle::sha256(elf),
+        max_input_size: 4096,
+        max_trusted_advice_size: 4096,
+        max_untrusted_advice_size: 4096,
+        max_output_size: 4096,
+        stack_size: 4096,
+        heap_size: 131072,
+        max_trace_length: 524288,
+        toolchain: "rust-1.95".into(),
+        predicate: "hotel-elite-tier/v1".into(),
+    };
+    let bundle = bincode::serde::encode_to_vec(
+        &rep_bundle::ProofBundle {
+            version: rep_bundle::BUNDLE_VERSION,
+            program,
+            subject,
+            tag,
+            q,
+            top_k,
+            top_k_sum_min,
+            min_nights,
+            min_long_stays,
+            panicked,
+            ta_commitment_bytes,
+            proof_bytes,
+        },
+        cfg,
+    )
+    .unwrap_or_default();
+
     let t1 = Instant::now();
     let verified = verify(
-        subject, tag, q, per_night_min, min_stays,
+        subject, tag, q, top_k, top_k_sum_min, min_nights, min_long_stays,
         output, panicked, verifier_ta_commitment, proof,
     );
     let verify_ms = t1.elapsed().as_millis() as u64;
 
-    JoltProof { valid: verified && !panicked, cycles, prove_ms, verify_ms }
+    JoltProof {
+        valid: verified && !panicked,
+        cycles,
+        prove_ms,
+        verify_ms,
+        peak_rss_bytes: peak_rss_bytes_v,
+        rss_before_bytes,
+        bundle,
+    }
 }
 
 /// UniFFI entry point for REAL data: prove the hotel-tier predicate over a set of
@@ -132,8 +268,10 @@ pub fn prove_hotel_tier_ffi(
     nights: Vec<u64>,
     subject: Vec<u8>,
     tag: Vec<u8>,
-    per_night_min: u64,
-    min_stays: u64,
+    top_k: u64,
+    top_k_sum_min: u64,
+    min_nights: u64,
+    min_long_stays: u64,
     sig: Vec<u8>,
     pubkey_xy: Vec<u8>,
 ) -> JoltProof {
@@ -152,7 +290,7 @@ pub fn prove_hotel_tier_ffi(
     q[0..4].copy_from_slice(&be_to_limbs(&pubkey_xy[0..32]));
     q[4..8].copy_from_slice(&be_to_limbs(&pubkey_xy[32..64]));
 
-    prove_hotel_tier(&elf, amounts, nts, subject, tag, q, per_night_min, min_stays, r, s)
+    prove_hotel_tier(&elf, amounts, nts, subject, tag, q, top_k, top_k_sum_min, min_nights, min_long_stays, r, s)
 }
 
 /// Baked demo booking set + notary signature (over the placeholder key). Lets the
@@ -172,8 +310,11 @@ pub fn hotel_tier_selftest(elf: Vec<u8>) -> JoltProof {
     let subject: [u8; 20] =
         hex_to_vec("00112233445566778899aabbccddeeff00112233").try_into().unwrap();
     let tag: [u8; 8] = *b"hotel\0\0\0";
-    let per_night_min = 15000u64; // $150
-    let min_stays = 3u64;
+    // top-3 rates $200/$160/$250 → Σ = $610; bar Σ > $450 (avg > $150/night).
+    let top_k = 3u64;
+    let top_k_sum_min = 45000u64;
+    let min_nights = 2u64;
+    let min_long_stays = 3u64;
 
     let sig = hex_to_vec("aed3798480c7584c6c208dbd9db1c5a10a2fafe40a38fb10977a6ca442e64e8c1c6fd50144910128280485bd5fea8e67a5ea1ebfca30512165f2103c3da16bc3");
     let pubkey_xy = hex_to_vec("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8");
@@ -184,7 +325,7 @@ pub fn hotel_tier_selftest(elf: Vec<u8>) -> JoltProof {
     q[0..4].copy_from_slice(&be_to_limbs(&pubkey_xy[0..32]));
     q[4..8].copy_from_slice(&be_to_limbs(&pubkey_xy[32..64]));
 
-    prove_hotel_tier(&elf, amounts, nights, subject, tag, q, per_night_min, min_stays, r, s)
+    prove_hotel_tier(&elf, amounts, nights, subject, tag, q, top_k, top_k_sum_min, min_nights, min_long_stays, r, s)
 }
 
 #[cfg(test)]

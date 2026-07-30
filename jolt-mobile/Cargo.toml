@@ -24,6 +24,9 @@ jolt-sdk = { workspace = true, features = ["host", "zk"] }
 jolt-inlines-secp256k1 = { workspace = true, features = ["host"] }
 jolt-inlines-sha2 = { workspace = true, features = ["host"] }
 common = { path = "../common" }
+rep-bundle = { path = "../rep-bundle" }
+bincode.workspace = true
+libc = "0.2"
 uniffi = { version = "0.28", features = ["cli"] }
 
 [package.metadata.cargo-machete]
