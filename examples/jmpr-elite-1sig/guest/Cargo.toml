@@ -1,0 +1,23 @@
+[package]
+name = "jmpr-elite-1sig-guest"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+guest = []
+
+[dependencies]
+jolt = { package = "jolt-sdk", path = "../../../jolt-sdk" }
+jolt-inlines-secp256k1.workspace = true
+jolt-inlines-sha2.workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "jmpr-elite-1sig-guest"
+path = "src/main.rs"
+test = false
+bench = false

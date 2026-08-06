@@ -1449,6 +1449,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "bn254-bench"
+version = "0.1.0"
+dependencies = [
+ "bn254bench-guest",
+ "hex",
+ "jolt-sdk",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "bn254bench-guest"
+version = "0.1.0"
+dependencies = [
+ "ark-bn254 0.5.0 (git+https://github.com/a16z/arkworks-algebra?branch=dev%2Ftwist-shout)",
+ "ark-ec 0.5.0 (git+https://github.com/a16z/arkworks-algebra?branch=dev%2Ftwist-shout)",
+ "ark-ff 0.5.0 (git+https://github.com/a16z/arkworks-algebra?branch=dev%2Ftwist-shout)",
+ "ark-grumpkin",
+ "jolt-sdk",
+]
+
+[[package]]
 name = "booking-spend"
 version = "0.1.0"
 dependencies = [
@@ -3260,6 +3281,124 @@ dependencies = [
 ]
 
 [[package]]
+name = "jmpr-elite-1sig"
+version = "0.1.0"
+dependencies = [
+ "bincode 2.0.1",
+ "hex",
+ "jmpr-elite-1sig-guest",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "rep-bundle",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "jmpr-elite-1sig-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+]
+
+[[package]]
+name = "jmpr-elite-3src"
+version = "0.1.0"
+dependencies = [
+ "bincode 2.0.1",
+ "hex",
+ "jmpr-elite-3src-guest",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "rep-bundle",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "jmpr-elite-3src-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+]
+
+[[package]]
+name = "jmpr-elite-extsig"
+version = "0.1.0"
+dependencies = [
+ "bincode 2.0.1",
+ "hex",
+ "jmpr-elite-extsig-guest",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "rep-bundle",
+ "sha2 0.11.0",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "jmpr-elite-extsig-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+]
+
+[[package]]
+name = "jmpr-elite-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+]
+
+[[package]]
+name = "jmpr-elite-zk"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "jmpr-elite-guest",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "sha2 0.10.9",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "jmpr-nights-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+]
+
+[[package]]
+name = "jmpr-nights-zk"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "jmpr-nights-guest",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "jobserver"
 version = "0.1.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4908,6 +5047,28 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "parse-in-circuit"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "parse-in-circuit-guest",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "parse-in-circuit-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
 ]
 
 [[package]]

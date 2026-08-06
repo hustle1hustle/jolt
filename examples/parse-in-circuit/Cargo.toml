@@ -1,0 +1,18 @@
+[package]
+name = "parse-in-circuit"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+jolt-sdk = { workspace = true, features = ["host"] }
+# Linked for their side effect only — the inlines register through `inventory`
+# and the tracer needs those registrations in the HOST binary.
+jolt-inlines-secp256k1 = { workspace = true, features = ["host"] }
+jolt-inlines-sha2 = { workspace = true, features = ["host"] }
+tracing-subscriber.workspace = true
+guest = { package = "parse-in-circuit-guest", path = "./guest" }
+k256 = { version = "0.13", features = ["ecdsa"] }
+hex.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["jolt-inlines-secp256k1", "jolt-inlines-sha2"]

@@ -1,0 +1,22 @@
+[package]
+name = "jmpr-elite-3src"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+jolt-sdk = { workspace = true, features = ["host"] }
+# Linked for their side effect only: the secp256k1/sha2 inlines register
+# themselves through `inventory`, and the tracer can only expand inlines whose
+# registrations are present in the HOST binary. Drop these and the guest builds
+# fine but Jolt fails with Expansion(UnsupportedInstruction).
+jolt-inlines-secp256k1 = { workspace = true, features = ["host"] }
+jolt-inlines-sha2 = { workspace = true, features = ["host"] }
+tracing-subscriber.workspace = true
+guest = { package = "jmpr-elite-3src-guest", path = "./guest" }
+k256 = { version = "0.13", features = ["ecdsa"] }
+hex.workspace = true
+bincode.workspace = true
+rep-bundle = { path = "../../rep-bundle" }
+
+[package.metadata.cargo-machete]
+ignored = ["jolt-inlines-secp256k1", "jolt-inlines-sha2"]

@@ -1,0 +1,10 @@
+[package]
+name = "bn254-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+jolt-sdk = { workspace = true, features = ["host"] }
+tracing-subscriber.workspace = true
+guest = { package = "bn254bench-guest", path = "./guest" }
+hex.workspace = true

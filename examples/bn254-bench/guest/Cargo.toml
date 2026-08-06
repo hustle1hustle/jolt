@@ -1,0 +1,25 @@
+[package]
+name = "bn254bench-guest"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+guest = []
+
+[dependencies]
+jolt = { package = "jolt-sdk", path = "../../../jolt-sdk", features = [] }
+ark-bn254.workspace = true
+ark-grumpkin.workspace = true
+ark-ec.workspace = true
+ark-ff.workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "bn254bench-guest"
+path = "src/main.rs"
+test = false
+bench = false
