@@ -17,6 +17,25 @@ const N: usize = 24;
 // Demo notary key — PLACEHOLDER (scalar = 1). Never commit a real key.
 const NOTARY_PRIV: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
+/// Peak resident set size. On macOS ru_maxrss is BYTES; on Linux it is KILOBYTES.
+/// The prover's memory footprint is the binding constraint on phones, not its
+/// speed — a device that cannot hold the witness does not run slowly, it dies.
+fn peak_rss_bytes() -> u64 {
+    unsafe {
+        let mut ru: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &mut ru) != 0 { return 0; }
+        let v = ru.ru_maxrss as u64;
+        if cfg!(target_os = "macos") { v } else { v * 1024 }
+    }
+}
+
+fn sha256_of(b: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b);
+    h.finalize().into()
+}
+
 fn be_to_limbs(b: &[u8]) -> [u64; 4] {
     let mut out = [0u64; 4];
     for i in 0..4 {
@@ -46,7 +65,13 @@ fn main() {
     // same input was false — which is what makes it a real test of the OR.
     let total_b: u64 = 1_000_000; // $10,000 on the second source
 
-    let subject = [7u8; 20];
+    // DEMO holder secret. In the app this is
+    //   identity_secret → kdf("REP/zk-subject/v1") → holder_secret
+    // derived from the passkey PRF, never stored, zeroized after the prove.
+    let holder_secret = [9u8; 32];
+    let subject_root = sha256_of(&[&[0x01u8][..], &holder_secret[..]].concat());
+    // Whom we are presenting to. Public, and NOT in the signed blob.
+    let partner_id = [0x4au8; 32];   // demo: "JMPR"
     let tag_a = *b"booking\0";
     let tag_b = *b"airbnb\0\0";
     // The attested window. Both sessions fall inside it; they need not be close
@@ -62,12 +87,12 @@ fn main() {
     for a in &amounts { blob.extend_from_slice(&a.to_le_bytes()); }
     for n in &nights { blob.extend_from_slice(&n.to_le_bytes()); }
     blob.extend_from_slice(&total_b.to_le_bytes());
-    blob.extend_from_slice(&subject);
+    blob.extend_from_slice(&subject_root);
     blob.extend_from_slice(&tag_a);
     blob.extend_from_slice(&tag_b);
     blob.extend_from_slice(&window_start.to_le_bytes());
     blob.extend_from_slice(&window_end.to_le_bytes());
-    assert_eq!(blob.len(), N * 8 + N * 8 + 8 + 20 + 8 + 8 + 8 + 8, "blob layout must match the guest");
+    assert_eq!(blob.len(), N * 8 + N * 8 + 8 + 32 + 8 + 8 + 8 + 8, "blob layout must match the guest");
     let sig: Signature = sk.sign(&blob);
 
     let pt = sk.verifying_key().to_encoded_point(false);
@@ -90,6 +115,8 @@ fn main() {
         TrustedAdvice::new(amounts),
         TrustedAdvice::new(nights),
         TrustedAdvice::new([total_b]),
+        TrustedAdvice::new(holder_secret),
+        TrustedAdvice::new(subject_root),
         TrustedAdvice::new(r),
         TrustedAdvice::new(s),
         &prover_pp,
@@ -101,12 +128,15 @@ fn main() {
     let prove = guest::build_prover_jmpr_elite_1sig(program, prover_pp.clone());
     let verify = guest::build_verifier_jmpr_elite_1sig(verifier_pp);
 
+    let rss_before = peak_rss_bytes();
     let now = Instant::now();
     let (out, proof, io) = prove(
         TrustedAdvice::new(amounts),
         TrustedAdvice::new(nights),
         TrustedAdvice::new([total_b]),
-        subject, tag_a, tag_b, window_start, window_end, q,
+        TrustedAdvice::new(holder_secret),
+        TrustedAdvice::new(subject_root),
+        partner_id, tag_a, tag_b, window_start, window_end, q,
         2_000_000, // $20,000
         15_000,    // $150 a night
         15,        // nights
@@ -116,8 +146,18 @@ fn main() {
         ta_hint,
     );
     let elapsed = now.elapsed().as_secs_f64();
+    let rss_peak = peak_rss_bytes();
+    println!("RSS: пик {:.0} МБ, до prove {:.0} МБ, прирост {:.0} МБ",
+             rss_peak as f64 / 1048576.0, rss_before as f64 / 1048576.0,
+             rss_peak.saturating_sub(rss_before) as f64 / 1048576.0);
 
-    println!("qualifies: {out}");
+    // MANDATORY cross-check: the guest's SHA must agree with the host's, or the
+    // notary signs a root the circuit can never match and the failure surfaces
+    // as "the proof will not build" — the worst thing to debug.
+    let expected = sha256_of(&[&[0x02u8][..], &holder_secret[..], &partner_id[..]].concat());
+    assert_eq!(out, expected, "pairwise subject: guest disagrees with host");
+    println!("qualifies: true (assertion held)");
+    println!("subject_pairwise: {}", out.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
     println!("prove: {elapsed:.2} s");
 
     // Serialise BEFORE verify(), which consumes `proof`. This is what actually
@@ -129,7 +169,7 @@ fn main() {
              proof_bytes.len(), proof_bytes.len() as f64 / 1024.0, tac_bytes.len());
     let t = Instant::now();
     let ok = verify(
-        subject, tag_a, tag_b, window_start, window_end, q,
+        partner_id, tag_a, tag_b, window_start, window_end, q,
         2_000_000, 15_000, 15,
         out, io.panic, verifier_ta_commitment, proof,
     );

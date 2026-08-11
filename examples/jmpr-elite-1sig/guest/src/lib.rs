@@ -23,17 +23,33 @@ use jolt_inlines_secp256k1::{ecdsa_verify, Secp256k1Fr, Secp256k1Point, UnwrapOr
 use jolt_inlines_sha2::Sha256;
 
 const N: usize = 24;
-/// amounts ‖ nights ‖ total_b ‖ subject ‖ tag_a ‖ tag_b ‖ window_start ‖ window_end
-const BLOB: usize = N * 8 + N * 8 + 8 + 20 + 8 + 8 + 8 + 8;
+/// amounts ‖ nights ‖ total_b ‖ subject_root ‖ tag_a ‖ tag_b ‖ window_start ‖ window_end
+const BLOB: usize = N * 8 + N * 8 + 8 + 32 + 8 + 8 + 8 + 8;
 
-#[jolt::provable(stack_size = 65536, heap_size = 262144, max_trace_length = 8388608)]
+/// Domain bytes for the two subject derivations. One byte suffices because every
+/// operand is fixed width — the messages are 33 and 65 bytes, different lengths
+/// with different first bytes. Add a variable-width operand and this needs a
+/// length prefix, or `(a‖b)` starts colliding with `(a'‖b')`.
+const DOM_ROOT: u8 = 0x01;
+const DOM_PAIR: u8 = 0x02;
+
+#[jolt::provable(max_output_size = 4096, stack_size = 65536, heap_size = 262144, max_trace_length = 524288)]
 fn jmpr_elite_1sig(
     // ── private ──────────────────────────────────────────────────────────────
     amounts: jolt::TrustedAdvice<[u64; N]>, // per-stay cents, source A
     nights: jolt::TrustedAdvice<[u64; N]>,  // per-stay nights, source A
     total_b: jolt::TrustedAdvice<[u64; 1]>, // annual total, source B
+    // The holder's zk-subject secret and the subject the notary signed. BOTH are
+    // private: publishing the root is what made the old design linkable, and the
+    // secret is what turns "these bytes are the subject" into an actual proof of
+    // ownership — knowing the preimage IS being the subject.
+    holder_secret: jolt::TrustedAdvice<[u8; 32]>,
+    subject_root: jolt::TrustedAdvice<[u8; 32]>,
     // ── public ───────────────────────────────────────────────────────────────
-    subject: [u8; 20],
+    // NOT in the signed blob, deliberately: a per-partner value inside the blob
+    // would force the notary to re-sign per verifier, putting it online in the
+    // presentation path and handing it a log of who the holder presents to.
+    partner_id: [u8; 32],
     tag_a: [u8; 8],
     tag_b: [u8; 8],
     window_start: u64,
@@ -45,10 +61,27 @@ fn jmpr_elite_1sig(
     // ── the ONE signature ────────────────────────────────────────────────────
     r: jolt::TrustedAdvice<[u64; 4]>,
     s: jolt::TrustedAdvice<[u64; 4]>,
-) -> bool {
+) -> [u8; 32] {
     let amounts = *amounts.deref();
     let nights = *nights.deref();
     let total_b = (*total_b.deref())[0];
+    let hs = *holder_secret.deref();
+    let root = *subject_root.deref();
+
+    // ── ownership, in-circuit ────────────────────────────────────────────────
+    // The notary signed `root`. Proving knowledge of its preimage is what makes
+    // the presenter the subject rather than someone holding a copy of the proof.
+    start_cycle_tracking("subject_binding");
+    let mut pre = [0u8; 33];
+    pre[0] = DOM_ROOT;
+    pre[1..33].copy_from_slice(&hs);
+    let recomputed = Sha256::digest(&pre);
+    let mut i = 0usize;
+    while i < 32 {
+        assert!(recomputed[i] == root[i]);
+        i += 1;
+    }
+    end_cycle_tracking("subject_binding");
 
     start_cycle_tracking("blob_and_sha");
     let mut blob = [0u8; BLOB];
@@ -67,8 +100,8 @@ fn jmpr_elite_1sig(
     }
     blob[o..o + 8].copy_from_slice(&total_b.to_le_bytes());
     o += 8;
-    blob[o..o + 20].copy_from_slice(&subject);
-    o += 20;
+    blob[o..o + 32].copy_from_slice(&root);
+    o += 32;
     blob[o..o + 8].copy_from_slice(&tag_a);
     o += 8;
     blob[o..o + 8].copy_from_slice(&tag_b);
@@ -110,7 +143,23 @@ fn jmpr_elite_1sig(
     let nights_ok = qualifying >= min_nights;
     end_cycle_tracking("qualifying_nights");
 
-    spend_ok || nights_ok
+    // The gate is an ASSERTION now, not a returned bool — the single output slot
+    // carries the pairwise subject instead. A holder who does not qualify builds
+    // no valid proof, and the verifier reads that from `panicked`, which it has
+    // to check anyway.
+    assert!(spend_ok || nights_ok);
+
+    // ── the only identity that leaves ────────────────────────────────────────
+    // Different for every partner, and not computable from any other partner's
+    // value, from the graph node commitment, or from the context nullifier.
+    start_cycle_tracking("pairwise_subject");
+    let mut m = [0u8; 65];
+    m[0] = DOM_PAIR;
+    m[1..33].copy_from_slice(&hs);
+    m[33..65].copy_from_slice(&partner_id);
+    let out = Sha256::digest(&m);
+    end_cycle_tracking("pairwise_subject");
+    out
 }
 
 fn digest_to_scalar(d: &[u8; 32]) -> [u64; 4] {
