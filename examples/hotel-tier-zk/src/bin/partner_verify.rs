@@ -20,7 +20,7 @@
 //! than proof concerns): binding `subject` to a real customer, a partner nonce +
 //! expiry, and a spent-nullifier store to stop one bundle claiming many discounts.
 
-use rep_bundle::{bincode_config, sha256, ProgramDescriptor, ProofBundle, BUNDLE_VERSION};
+use rep_bundle::{bincode_config, sha256, ProgramDescriptor, ProofBundle, PublicInputs};
 
 // ---- The partner's OWN policy. These are the discount terms, not something the
 // ---- bundle is allowed to tell us.
@@ -61,18 +61,25 @@ fn main() {
     let raw = std::fs::read(&bundle_path).expect("read bundle");
     // Untrusted input: a malformed or tampered bundle must be a clean refusal,
     // never a panic.
-    let b: ProofBundle = match bincode::serde::decode_from_slice(&raw, bincode_config()) {
-        Ok((b, _)) => b,
+    // Any bundle version: a v2 written by last month's device still verifies.
+    let b: ProofBundle = match ProofBundle::decode(&raw) {
+        Ok(b) => b,
         Err(e) => {
-            println!("==> DISCOUNT DENIED — bundle does not decode: {e}");
-            std::process::exit(1);
+            println!("  [FAIL] bundle decode: {e}");
+            println!("\n==> DISCOUNT DENIED — not a bundle this verifier understands.");
+            std::process::exit(2);
         }
+    };
+    let PublicInputs::HotelTier { subject, tag, top_k, top_k_sum_min, min_nights, min_long_stays } = b.inputs.clone() else {
+        println!("  [FAIL] predicate: bundle carries {:?}, this verifier checks hotel-elite-tier/v1", b.program.predicate);
+        println!("\n==> DISCOUNT DENIED — wrong predicate for this policy.");
+        std::process::exit(2);
     };
 
     println!("== REP proof bundle ==");
     println!("  file       : {bundle_path} ({} bytes)", raw.len());
     println!("  version    : {}", b.version);
-    println!("  subject    : {}", hex::encode(b.subject));
+    println!("  subject    : {}", hex::encode(subject));
     println!("  predicate  : {}", b.predicate_text());
     println!("  program_id : {}", hex::encode(b.program.program_id()));
     println!("  elf_sha256 : {}", hex::encode(b.program.elf_sha256));
@@ -86,11 +93,7 @@ fn main() {
     };
 
     println!("\n-- policy checks (before any cryptography) --");
-    check(
-        "bundle version",
-        b.version == BUNDLE_VERSION,
-        format!(" — got {}, expect {BUNDLE_VERSION}", b.version),
-    );
+    // Version was already vetted by decode(): unknown → refused, v2 → lifted.
 
     // 1. Which program ran — binary AND the configuration it ran under. Without
     //    this pin everything below is theatre: a Jolt proof on its own only
@@ -122,34 +125,34 @@ fn main() {
     // 3. What was actually proven — compared against OUR terms, not theirs.
     check(
         "tag",
-        b.tag == POLICY_TAG,
-        format!(" — got {:?}", String::from_utf8_lossy(&b.tag)),
+        tag == POLICY_TAG,
+        format!(" — got {:?}", String::from_utf8_lossy(&tag)),
     );
     check(
         "top_k",
-        b.top_k == POLICY_TOP_K,
-        format!(" — got {}, policy {POLICY_TOP_K}", b.top_k),
+        top_k == POLICY_TOP_K,
+        format!(" — got {}, policy {POLICY_TOP_K}", top_k),
     );
     check(
         "top_k_sum_min (the $/night bar)",
-        b.top_k_sum_min == POLICY_TOP_K_SUM_MIN,
+        top_k_sum_min == POLICY_TOP_K_SUM_MIN,
         format!(
             " — got ${:.2}/night, policy ${:.2}/night",
-            b.top_k_sum_min as f64 / b.top_k.max(1) as f64 / 100.0,
+            top_k_sum_min as f64 / top_k.max(1) as f64 / 100.0,
             POLICY_TOP_K_SUM_MIN as f64 / POLICY_TOP_K as f64 / 100.0
         ),
     );
     check(
         "min_nights",
-        b.min_nights == POLICY_MIN_NIGHTS,
-        format!(" — got {}, policy {POLICY_MIN_NIGHTS}", b.min_nights),
+        min_nights == POLICY_MIN_NIGHTS,
+        format!(" — got {}, policy {POLICY_MIN_NIGHTS}", min_nights),
     );
     check(
         "min_long_stays",
-        b.min_long_stays == POLICY_MIN_LONG_STAYS,
+        min_long_stays == POLICY_MIN_LONG_STAYS,
         format!(
             " — got {}, policy {POLICY_MIN_LONG_STAYS}",
-            b.min_long_stays
+            min_long_stays
         ),
     );
     check("guest did not panic", !b.panicked, String::new());
@@ -208,13 +211,13 @@ fn main() {
 
     let t0 = std::time::Instant::now();
     let ok = verify(
-        b.subject,
-        b.tag,
+        subject,
+        tag,
         b.q,
-        b.top_k,
-        b.top_k_sum_min,
-        b.min_nights,
-        b.min_long_stays,
+        top_k,
+        top_k_sum_min,
+        min_nights,
+        min_long_stays,
         (),
         b.panicked,
         ta_commitment,

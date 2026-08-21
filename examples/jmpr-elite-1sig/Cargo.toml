@@ -3,6 +3,18 @@ name = "jmpr-elite-1sig"
 version = "0.1.0"
 edition = "2021"
 
+# `zk` is ON by default and cannot be turned off for the verifier: without it
+# the build fails on a missing `blindfold_setup`, and a partner must never be
+# able to compile a verifier that lacks the blindfold path. (Plan P4.2.)
+[features]
+default = ["zk"]
+zk = ["jolt-sdk/zk"]
+
+[[bin]]
+name = "partner-verify-jmpr"
+path = "src/bin/partner_verify_jmpr.rs"
+required-features = ["zk"]
+
 [dependencies]
 jolt-sdk = { workspace = true, features = ["host"] }
 # Linked for their side effect only: the secp256k1/sha2 inlines register

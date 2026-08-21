@@ -11,7 +11,7 @@ use k256::ecdsa::{signature::Signer, Signature, SigningKey};
 use k256::elliptic_curve::sec1::ToEncodedPoint;
 #[allow(unused_imports)]
 use jolt_sdk::{ProofCommitmentScheme, PCS, F};
-use rep_bundle::bincode_config;
+use rep_bundle::{bincode_config, sha256, Envelope, ProgramDescriptor, ProofBundle, PublicInputs, BUNDLE_VERSION};
 
 const N: usize = 24;
 // Demo notary key — PLACEHOLDER (scalar = 1). Never commit a real key.
@@ -139,7 +139,7 @@ fn main() {
     let shared = guest::preprocess_shared_jmpr_elite_1sig(&mut program).unwrap();
     let prover_pp = guest::preprocess_prover_jmpr_elite_1sig(shared.clone());
     let verifier_setup = prover_pp.generators.to_verifier_setup();
-    let verifier_pp = guest::preprocess_verifier_jmpr_elite_1sig(shared, verifier_setup, None);
+    let verifier_pp = guest::preprocess_verifier_jmpr_elite_1sig(shared, verifier_setup, Some(prover_pp.blindfold_setup()));
 
     let (ta_commitment, ta_hint) = guest::commit_trusted_advice_jmpr_elite_1sig(
         TrustedAdvice::new(amounts),
@@ -197,6 +197,47 @@ fn main() {
     let tac_bytes = bincode::serde::encode_to_vec(&verifier_ta_commitment, bincode_config()).expect("commitment serializes");
     println!("proof: {} B ({:.1} KiB), ta_commitment: {} B",
              proof_bytes.len(), proof_bytes.len() as f64 / 1024.0, tac_bytes.len());
+
+    // ── bundle v3: the artifact that travels device → REP → partner ──────────
+    // Emitted BEFORE verify() consumes `proof`. BUNDLE_OUT=<path> to write it;
+    // the partner verifier (`partner-verify-jmpr`) reads nothing else.
+    if let Ok(out_path) = std::env::var("BUNDLE_OUT") {
+        let elf_path = "/tmp/jolt-guest-targets/jmpr-elite-1sig-guest-jmpr_elite_1sig/riscv64imac-unknown-none-elf/release/jmpr-elite-1sig-guest";
+        let elf = std::fs::read(elf_path).expect("guest ELF — run once without BUNDLE_OUT first");
+        let program_desc = ProgramDescriptor {
+            elf_sha256: sha256(&elf),
+            max_input_size: 4096, max_trusted_advice_size: 4096, max_untrusted_advice_size: 0,
+            max_output_size: 4096, stack_size: 65536, heap_size: 262144, max_trace_length: 524288,
+            toolchain: "rust-1.95".into(),
+            predicate: "jmpr-elite/v1".into(),
+        };
+        let mut px = [0u8; 32]; let mut py = [0u8; 32];
+        for (i, limb) in q.iter().enumerate() {
+            let (arr, k) = if i < 4 { (&mut px, i) } else { (&mut py, i - 4) };
+            arr[(3 - k) * 8..(4 - k) * 8].copy_from_slice(&limb.to_be_bytes());
+        }
+        let b = ProofBundle {
+            version: BUNDLE_VERSION,
+            program: program_desc.clone(),
+            inputs: PublicInputs::JmprElite {
+                subject_pairwise: out, partner_id, tag_a, tag_b, window_start, window_end,
+                min_total_cents: 2_000_000, nightly_bar_cents: 15_000, min_nights: 15,
+            },
+            q,
+            envelope: Envelope {
+                signer_pubkey_x: px, signer_pubkey_y: py,
+                issued_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+                nonce: { let mut n = [0u8; 16]; n.copy_from_slice(&sha256(&proof_bytes)[..16]); n },
+            },
+            panicked: io.panic,
+            ta_commitment_bytes: tac_bytes.clone(),
+            proof_bytes: proof_bytes.clone(),
+        };
+        let enc = bincode::serde::encode_to_vec(&b, bincode_config()).expect("bundle serializes");
+        std::fs::write(&out_path, &enc).expect("write bundle");
+        println!("BUNDLE -> {out_path} ({} B)  program_id={}  elf_sha256={}",
+                 enc.len(), hex::encode(program_desc.program_id()), hex::encode(program_desc.elf_sha256));
+    }
     let t = Instant::now();
     let ok = verify(
         partner_id, tag_a, tag_b, window_start, window_end, q,

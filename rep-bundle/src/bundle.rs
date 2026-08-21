@@ -13,7 +13,11 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const BUNDLE_VERSION: u32 = 2;
+pub const BUNDLE_VERSION: u32 = 3;
+/// Kept so a v2 bundle on disk still decodes. A partner that stored hotel-tier
+/// bundles must be able to verify them after this crate moved on — that
+/// property is the entire point of deferred verification.
+pub const BUNDLE_VERSION_V2: u32 = 2;
 
 /// Everything that defines **which program was proven**.
 ///
@@ -109,8 +113,8 @@ impl ProgramDescriptor {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct ProofBundle {
+#[derive(Serialize, Deserialize, Debug)]
+pub struct ProofBundleV2 {
     pub version: u32,
 
     /// Which program ran. The partner MUST pin `program_id()` against its own
@@ -136,7 +140,7 @@ pub struct ProofBundle {
     pub proof_bytes: Vec<u8>,
 }
 
-impl ProofBundle {
+impl ProofBundleV2 {
     /// Human-readable summary of WHAT was proven — the partner reads this to
     /// decide whether the claim is the one their discount policy requires.
     pub fn predicate_text(&self) -> String {
@@ -150,6 +154,131 @@ impl ProofBundle {
     }
 }
 
+
+/// Public inputs, keyed on the predicate. A new predicate is a new variant —
+/// never a new set of loose fields on the bundle — so a same-shaped bundle from
+/// a different claim cannot be mistaken for this one, and old variants stay
+/// decodable forever.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub enum PublicInputs {
+    /// `hotel-elite-tier/v1` — the on-device demo predicate.
+    HotelTier {
+        subject: [u8; 20],
+        tag: [u8; 8],
+        top_k: u64,
+        top_k_sum_min: u64,
+        min_nights: u64,
+        min_long_stays: u64,
+    },
+    /// `jmpr-elite/v1` — one signature over booking ‖ airbnb; pairwise subject.
+    JmprElite {
+        /// SHA256(0x02 ‖ holder_secret ‖ partner_id): the guest's output, and
+        /// the only identity that leaves the phone. Different per partner.
+        subject_pairwise: [u8; 32],
+        /// Who this was presented to. Public, bound in the circuit, NOT in the
+        /// signed blob (a per-partner blob would force a re-sign per partner).
+        partner_id: [u8; 32],
+        tag_a: [u8; 8],
+        tag_b: [u8; 8],
+        window_start: u64,
+        window_end: u64,
+        min_total_cents: u64,
+        nightly_bar_cents: u64,
+        min_nights: u64,
+    },
+}
+
+/// What makes a bundle verifiable years later, when nothing it refers to is
+/// still online. Captured at issuance; never reconstructed.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Envelope {
+    /// The signer's secp256k1 public point AS IT WAS at signing, split as
+    /// (x, y) because serde derives stop at 32-byte arrays. With no JWKS to
+    /// consult, this is how a bundle outlives a key rotation: the partner checks
+    /// this point against its pinned registry of REP signing keys (current and
+    /// retired), not against "whatever is live".
+    pub signer_pubkey_x: [u8; 32],
+    pub signer_pubkey_y: [u8; 32],
+    /// Unix seconds at issuance.
+    pub issued_at: u64,
+    /// Per-issuance randomness so two bundles for the same holder and partner
+    /// are distinguishable in a log without revealing anything else.
+    pub nonce: [u8; 16],
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct ProofBundle {
+    pub version: u32,
+    pub program: ProgramDescriptor,
+    pub inputs: PublicInputs,
+    /// Attestor/signer public key the data was signed under, as the guest
+    /// consumes it (8 × u64 limbs). The partner MUST pin this.
+    pub q: [u64; 8],
+    pub envelope: Envelope,
+
+    // ---- proof material ----
+    pub panicked: bool,
+    pub ta_commitment_bytes: Vec<u8>,
+    pub proof_bytes: Vec<u8>,
+}
+
+impl ProofBundle {
+    pub fn predicate_text(&self) -> String {
+        match &self.inputs {
+            PublicInputs::HotelTier { top_k, top_k_sum_min, min_nights, min_long_stays, .. } => format!(
+                "top-{} stays average > ${:.2}/night AND >= {} stays of >= {} nights",
+                top_k, *top_k_sum_min as f64 / (*top_k).max(1) as f64 / 100.0, min_long_stays, min_nights,
+            ),
+            PublicInputs::JmprElite { min_total_cents, nightly_bar_cents, min_nights, window_start, window_end, .. } => format!(
+                "spend in [{}, {}) >= ${:.0} OR >= {} nights at > ${:.0}/night",
+                window_start, window_end, *min_total_cents as f64 / 100.0, min_nights, *nightly_bar_cents as f64 / 100.0,
+            ),
+        }
+    }
+
+    /// Lift a v2 bundle into the v3 shape so one verifier serves both. The v2
+    /// envelope is synthesised from what v2 carried: `q` re-encoded as the
+    /// signer point, `issued_at` unknown (0), nonce zero. A partner verifying a
+    /// v2 bundle must therefore pin `q` directly — which it always had to.
+    pub fn from_v2(b: ProofBundleV2) -> Self {
+        let (mut x, mut y) = ([0u8; 32], [0u8; 32]);
+        for (i, limb) in b.q.iter().enumerate() {
+            // q limbs: x as 4 little-endian u64 words least-significant first,
+            // then y likewise; the point is big-endian bytes.
+            let (arr, k) = if i < 4 { (&mut x, i) } else { (&mut y, i - 4) };
+            arr[(3 - k) * 8..(4 - k) * 8].copy_from_slice(&limb.to_be_bytes());
+        }
+        ProofBundle {
+            version: BUNDLE_VERSION,
+            program: b.program,
+            inputs: PublicInputs::HotelTier {
+                subject: b.subject, tag: b.tag,
+                top_k: b.top_k, top_k_sum_min: b.top_k_sum_min,
+                min_nights: b.min_nights, min_long_stays: b.min_long_stays,
+            },
+            q: b.q,
+            envelope: Envelope { signer_pubkey_x: x, signer_pubkey_y: y, issued_at: 0, nonce: [0u8; 16] },
+            panicked: b.panicked,
+            ta_commitment_bytes: b.ta_commitment_bytes,
+            proof_bytes: b.proof_bytes,
+        }
+    }
+
+    /// Decode either version. The version tag is the first u32 of the stream
+    /// in both layouts, so it is peeked before choosing a shape.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let (version, _): (u32, usize) = bincode::serde::decode_from_slice(bytes, bincode_config())
+            .map_err(|e| format!("version peek: {e}"))?;
+        match version {
+            BUNDLE_VERSION_V2 => bincode::serde::decode_from_slice::<ProofBundleV2, _>(bytes, bincode_config())
+                .map(|(b, _)| Self::from_v2(b)).map_err(|e| format!("v2 decode: {e}")),
+            BUNDLE_VERSION => bincode::serde::decode_from_slice::<ProofBundle, _>(bytes, bincode_config())
+                .map(|(b, _)| b).map_err(|e| format!("v3 decode: {e}")),
+            v => Err(format!("unknown bundle version {v}")),
+        }
+    }
+}
+
 pub fn bincode_config() -> bincode::config::Configuration {
     bincode::config::standard()
 }
@@ -159,4 +288,66 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(bytes);
     h.finalize().into()
+}
+
+#[cfg(test)]
+mod v3_tests {
+    use super::*;
+
+    fn desc() -> ProgramDescriptor {
+        ProgramDescriptor {
+            elf_sha256: [1u8; 32], max_input_size: 4096, max_trusted_advice_size: 4096,
+            max_untrusted_advice_size: 0, max_output_size: 4096, stack_size: 65536,
+            heap_size: 262144, max_trace_length: 262144, toolchain: "rust-1.95".into(),
+            predicate: "hotel-elite-tier/v1".into(),
+        }
+    }
+
+    /// A v2 bundle written by last month's code must still decode under v3 —
+    /// the property deferred verification depends on.
+    #[test]
+    fn v2_bytes_decode_under_v3() {
+        let v2 = ProofBundleV2 {
+            version: BUNDLE_VERSION_V2, program: desc(),
+            subject: [7u8; 20], tag: *b"hotel\0\0\0",
+            q: [0x0102030405060708, 2, 3, 4, 5, 6, 7, 0x1112131415161718],
+            top_k: 3, top_k_sum_min: 30_000, min_nights: 4, min_long_stays: 3,
+            panicked: false, ta_commitment_bytes: vec![9], proof_bytes: vec![8, 8],
+        };
+        let bytes = bincode::serde::encode_to_vec(&v2, bincode_config()).unwrap();
+        let b = ProofBundle::decode(&bytes).expect("v2 decodes");
+        assert_eq!(b.version, BUNDLE_VERSION);
+        match b.inputs {
+            PublicInputs::HotelTier { top_k, subject, .. } => { assert_eq!(top_k, 3); assert_eq!(subject, [7u8; 20]); }
+            _ => panic!("wrong variant"),
+        }
+        // limb 0 is the least-significant word of x → last 8 bytes of x, big-endian
+        assert_eq!(&b.envelope.signer_pubkey_x[24..32], &0x0102030405060708u64.to_be_bytes());
+        // limb 7 is the most-significant word of y → first 8 bytes of y
+        assert_eq!(&b.envelope.signer_pubkey_y[0..8], &0x1112131415161718u64.to_be_bytes());
+        assert_eq!(b.proof_bytes, vec![8, 8]);
+    }
+
+    #[test]
+    fn v3_roundtrips_and_unknown_version_is_refused() {
+        let b = ProofBundle {
+            version: BUNDLE_VERSION, program: desc(),
+            inputs: PublicInputs::JmprElite {
+                subject_pairwise: [1u8; 32], partner_id: [2u8; 32],
+                tag_a: *b"booking\0", tag_b: *b"airbnb\0\0",
+                window_start: 1, window_end: 2, min_total_cents: 2_000_000,
+                nightly_bar_cents: 15_000, min_nights: 15,
+            },
+            q: [0; 8],
+            envelope: Envelope { signer_pubkey_x: [3; 32], signer_pubkey_y: [4; 32], issued_at: 5, nonce: [6; 16] },
+            panicked: false, ta_commitment_bytes: vec![], proof_bytes: vec![],
+        };
+        let bytes = bincode::serde::encode_to_vec(&b, bincode_config()).unwrap();
+        let d = ProofBundle::decode(&bytes).unwrap();
+        assert!(matches!(d.inputs, PublicInputs::JmprElite { min_nights: 15, .. }));
+        assert!(d.predicate_text().contains("15 nights"));
+
+        let bogus = bincode::serde::encode_to_vec(&(99u32,), bincode_config()).unwrap();
+        assert!(ProofBundle::decode(&bogus).unwrap_err().contains("unknown bundle version 99"));
+    }
 }

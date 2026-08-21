@@ -11,7 +11,7 @@
 use std::time::Instant;
 use tracing::info;
 
-use rep_bundle::{bincode_config, sha256, ProgramDescriptor, ProofBundle, BUNDLE_VERSION};
+use rep_bundle::{bincode_config, sha256, ProgramDescriptor, ProofBundleV2, BUNDLE_VERSION_V2};
 
 /// Peak RSS (host-only benchmark helper; the shared crate stays free of libc).
 fn peak_rss_bytes() -> u64 {
@@ -196,8 +196,8 @@ pub fn main() {
     };
 
     let out = std::env::var("BUNDLE_OUT").unwrap_or_else(|_| "/tmp/rep-hotel-tier-bundle.bin".into());
-    let b = ProofBundle {
-        version: BUNDLE_VERSION,
+    let b = ProofBundleV2 {
+        version: BUNDLE_VERSION_V2,
         program: program.clone(),
         subject, tag, q,
         top_k, top_k_sum_min, min_nights, min_long_stays,
