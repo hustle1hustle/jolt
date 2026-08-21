@@ -63,47 +63,77 @@ fn main() {
     // Deliberately BELOW the spend bar: total lands at $15,650 < $20,000, so the
     // proof can only come out true via the nights clause. Under the old AND this
     // same input was false — which is what makes it a real test of the OR.
-    let total_b: u64 = 1_000_000; // $10,000 on the second source
+    let mut total_b: u64 = 1_000_000; // $10,000 on the second source
 
     // DEMO holder secret. In the app this is
     //   identity_secret → kdf("REP/zk-subject/v1") → holder_secret
     // derived from the passkey PRF, never stored, zeroized after the prove.
     let holder_secret = [9u8; 32];
-    let subject_root = sha256_of(&[&[0x01u8][..], &holder_secret[..]].concat());
+    let mut subject_root = sha256_of(&[&[0x01u8][..], &holder_secret[..]].concat());
     // Whom we are presenting to. Public, and NOT in the signed blob.
     let partner_id = [0x4au8; 32];   // demo: "JMPR"
-    let tag_a = *b"booking\0";
-    let tag_b = *b"airbnb\0\0";
+    let mut tag_a = *b"booking\0";
+    let mut tag_b = *b"airbnb\0\0";
     // The attested window. Both sessions fall inside it; they need not be close
     // to each other in time, and here they are not.
-    let window_start: u64 = 1_754_006_400;
-    let window_end: u64 = 1_785_542_400;
+    let mut window_start: u64 = 1_754_006_400;
+    let mut window_end: u64 = 1_785_542_400;
 
     // ── ONE signature over BOTH sources ──────────────────────────────────────
-    // Built from two presentations the wallet already holds. They were notarised
-    // weeks apart; nothing here requires concurrent TLS sessions.
-    let sk = SigningKey::from_slice(&hex::decode(NOTARY_PRIV).unwrap()).unwrap();
-    let mut blob = Vec::new();
-    for a in &amounts { blob.extend_from_slice(&a.to_le_bytes()); }
-    for n in &nights { blob.extend_from_slice(&n.to_le_bytes()); }
-    blob.extend_from_slice(&total_b.to_le_bytes());
-    blob.extend_from_slice(&subject_root);
-    blob.extend_from_slice(&tag_a);
-    blob.extend_from_slice(&tag_b);
-    blob.extend_from_slice(&window_start.to_le_bytes());
-    blob.extend_from_slice(&window_end.to_le_bytes());
-    assert_eq!(blob.len(), N * 8 + N * 8 + 8 + 32 + 8 + 8 + 8 + 8, "blob layout must match the guest");
-    let sig: Signature = sk.sign(&blob);
-
-    let pt = sk.verifying_key().to_encoded_point(false);
-    let mut q = [0u64; 8];
-    q[..4].copy_from_slice(&be_to_limbs(&pt.as_bytes()[1..33]));
-    q[4..].copy_from_slice(&be_to_limbs(&pt.as_bytes()[33..65]));
-    let (r, s) = (be_to_limbs(&sig.r().to_bytes()), be_to_limbs(&sig.s().to_bytes()));
+    // Two ways to get it. Default: sign locally with the placeholder key, as the
+    // measurement always has. REP_CLAIM_JSON=<path>: take amounts, nights,
+    // total_b, window, signature AND public key from a blob rep-claim produced
+    // — so this run proves that the SERVER's signature verifies in the guest,
+    // which is the P0 acceptance test. Nothing below this block changes.
+    let (q, r, s, blob_len) = if let Ok(path) = std::env::var("REP_CLAIM_JSON") {
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("REP_CLAIM_JSON {path}: {e}"))).expect("claim json");
+        let arr = |k: &str| -> [u64; N] {
+            let v = j[k].as_array().expect(k);
+            assert_eq!(v.len(), N, "{k}: rep-claim N must equal the guest N");
+            let mut o = [0u64; N];
+            for (i, x) in v.iter().enumerate() { o[i] = x.as_u64().expect(k); }
+            o
+        };
+        amounts = arr("amounts_cents");
+        nights = arr("nights");
+        total_b = j["total_b"].as_u64().expect("total_b");
+        subject_root = hex::decode(j["subject_root_hex"].as_str().unwrap()).unwrap().try_into().unwrap();
+        tag_a = hex::decode(j["tag_a_hex"].as_str().unwrap()).unwrap().try_into().unwrap();
+        tag_b = hex::decode(j["tag_b_hex"].as_str().unwrap()).unwrap().try_into().unwrap();
+        window_start = j["window_start"].as_u64().unwrap();
+        window_end = j["window_end"].as_u64().unwrap();
+        let sig = Signature::from_slice(&hex::decode(j["sig_hex"].as_str().unwrap()).unwrap()).expect("sig");
+        let xy = hex::decode(j["pubkey_xy_hex"].as_str().unwrap()).unwrap();
+        assert_eq!(xy.len(), 64);
+        let mut q = [0u64; 8];
+        q[..4].copy_from_slice(&be_to_limbs(&xy[..32]));
+        q[4..].copy_from_slice(&be_to_limbs(&xy[32..]));
+        println!("ВНЕШНИЙ блоб из {path}: подпись и ключ от rep-claim, хост НЕ подписывает");
+        (q, be_to_limbs(&sig.r().to_bytes()), be_to_limbs(&sig.s().to_bytes()), N * 8 + N * 8 + 8 + 32 + 8 + 8 + 8 + 8)
+    } else {
+        let sk = SigningKey::from_slice(&hex::decode(NOTARY_PRIV).unwrap()).unwrap();
+        let mut blob = Vec::new();
+        for a in &amounts { blob.extend_from_slice(&a.to_le_bytes()); }
+        for n in &nights { blob.extend_from_slice(&n.to_le_bytes()); }
+        blob.extend_from_slice(&total_b.to_le_bytes());
+        blob.extend_from_slice(&subject_root);
+        blob.extend_from_slice(&tag_a);
+        blob.extend_from_slice(&tag_b);
+        blob.extend_from_slice(&window_start.to_le_bytes());
+        blob.extend_from_slice(&window_end.to_le_bytes());
+        assert_eq!(blob.len(), N * 8 + N * 8 + 8 + 32 + 8 + 8 + 8 + 8, "blob layout must match the guest");
+        let sig: Signature = sk.sign(&blob);
+        let pt = sk.verifying_key().to_encoded_point(false);
+        let mut q = [0u64; 8];
+        q[..4].copy_from_slice(&be_to_limbs(&pt.as_bytes()[1..33]));
+        q[4..].copy_from_slice(&be_to_limbs(&pt.as_bytes()[33..65]));
+        (q, be_to_limbs(&sig.r().to_bytes()), be_to_limbs(&sig.s().to_bytes()), blob.len())
+    };
 
     let expected = amounts.iter().sum::<u64>() + total_b;
     println!("вход (приватный): сумма ${:.2} (НИЖЕ порога $20k), qualifying nights = 17, блоб {} B, подпись ОДНА",
-             expected as f64 / 100.0, blob.len());
+             expected as f64 / 100.0, blob_len);
 
     let mut program = guest::compile_jmpr_elite_1sig("/tmp/jolt-guest-targets");
     let shared = guest::preprocess_shared_jmpr_elite_1sig(&mut program).unwrap();

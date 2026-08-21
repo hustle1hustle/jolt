@@ -3291,7 +3291,10 @@ dependencies = [
  "jolt-inlines-sha2",
  "jolt-sdk",
  "k256",
+ "libc",
  "rep-bundle",
+ "serde_json",
+ "sha2 0.11.0",
  "tracing-subscriber",
 ]
 
@@ -3339,6 +3342,7 @@ dependencies = [
  "jolt-inlines-sha2",
  "jolt-sdk",
  "k256",
+ "libc",
  "rep-bundle",
  "sha2 0.11.0",
  "tracing-subscriber",
@@ -3372,6 +3376,7 @@ dependencies = [
  "jolt-inlines-sha2",
  "jolt-sdk",
  "k256",
+ "libc",
  "sha2 0.10.9",
  "tracing-subscriber",
 ]

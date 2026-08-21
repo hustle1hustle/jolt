@@ -15,6 +15,7 @@ tracing-subscriber.workspace = true
 guest = { package = "jmpr-elite-1sig-guest", path = "./guest" }
 k256 = { version = "0.13", features = ["ecdsa"] }
 hex.workspace = true
+serde_json = "1"
 sha2.workspace = true
 libc = "0.2"
 bincode.workspace = true
