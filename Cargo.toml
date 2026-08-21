@@ -122,6 +122,8 @@ members = [
   "examples/jmpr-nights-zk/guest",
   "examples/jmpr-elite-1sig",
   "examples/jmpr-elite-1sig/guest",
+  "examples/jmpr-elite-tlsn",
+  "examples/jmpr-elite-tlsn/guest",
   "examples/jmpr-elite-3src",
   "examples/jmpr-elite-3src/guest",
   "examples/jmpr-elite-extsig",
