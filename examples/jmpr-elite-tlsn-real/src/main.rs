@@ -8,6 +8,8 @@ use std::time::Instant;
 use jolt_sdk::{ProofCommitmentScheme, TrustedAdvice, F, PCS};
 use rep_bundle::bincode_config;
 use serde_json::Value;
+use k256::{elliptic_curve::{ops::Reduce, sec1::{FromEncodedPoint, ToEncodedPoint}, PrimeField}, AffinePoint, ProjectivePoint, Scalar, U256};
+use sha2::Digest as _;
 use guest::{DATA_BYTES, DATA_ROWS, DEPTH, DOM_LEN, EXT_MAX, TC_BCS, TC_ROWS};
 
 fn hx(s: &str) -> Vec<u8> { hex::decode(s).expect("hex") }
@@ -28,6 +30,7 @@ struct Att {
     tc_bcs: [[u8; 32]; TC_ROWS], tc_path: [[u8; 32]; DEPTH], tc_dirs: [u8; DEPTH],
     ext_bcs: [u8; EXT_MAX], ext_len: u64, ext_path: [[u8; 32]; DEPTH], ext_dirs: [u8; DEPTH],
     bytes: [[u8; 32]; DATA_ROWS], blinder: [u8; 16],
+    ry: [u64; 4],
     dom_tc: [u8; DOM_LEN], dom_ext: [u8; DOM_LEN], host: String,
 }
 
@@ -47,12 +50,27 @@ fn load(path: &str) -> Att {
         (p, d)
     };
     let (tc_path, tc_dirs) = path("tc"); let (ext_path, ext_dirs) = path("ext");
+    // R = u1·G + u2·Q, u1 = z/s, u2 = r/s — the point the verifier cannot get from r alone.
+    let ry = {
+        let rb = hx(j["sig_r_hex"].as_str().unwrap()); let sb = hx(j["sig_s_hex"].as_str().unwrap());
+        let z = sha2::Sha256::digest(&hdr);
+        let to_s = |b: &[u8]| Scalar::from_repr(k256::FieldBytes::clone_from_slice(b)).unwrap();
+        let zs = <Scalar as Reduce<U256>>::reduce_bytes(k256::FieldBytes::from_slice(&z));
+        let (rs, ss) = (to_s(&rb), to_s(&sb));
+        let sinv = ss.invert().unwrap();
+        let qpt: AffinePoint = Option::from(AffinePoint::from_encoded_point(&k256::EncodedPoint::from_affine_coordinates(k256::FieldBytes::from_slice(&xy[..32]), k256::FieldBytes::from_slice(&xy[32..]), false))).expect("Q on curve");
+        let rpt = (ProjectivePoint::GENERATOR * (zs * sinv) + ProjectivePoint::from(qpt) * (rs * sinv)).to_affine();
+        let ep = rpt.to_encoded_point(false);
+        assert_eq!(ep.x().unwrap().as_slice(), &rb[..], "R.x must equal r — signature is valid natively");
+        be_to_limbs(ep.y().unwrap())
+    };
     Att {
         hdr: rows::<2>(&hdr),
         r: be_to_limbs(&hx(j["sig_r_hex"].as_str().unwrap())), s: be_to_limbs(&hx(j["sig_s_hex"].as_str().unwrap())), q,
         tc_bcs: rows::<TC_ROWS>(&tc), tc_path, tc_dirs,
         ext_bcs: arr::<EXT_MAX>(&ext), ext_len: ext.len() as u64, ext_path, ext_dirs,
         bytes: rows::<DATA_ROWS>(&data), blinder: arr::<16>(&hx(j["tc"]["blinder_hex"].as_str().unwrap())),
+        ry,
         dom_tc: arr::<DOM_LEN>(&hx(j["tc"]["domain_hex"].as_str().unwrap())), dom_ext: arr::<DOM_LEN>(&hx(j["ext"]["domain_hex"].as_str().unwrap())),
         host: j["ext"]["host"].as_str().unwrap().to_string(),
     }
@@ -70,6 +88,18 @@ fn main() {
     let expected_b = b.ext_bcs;
     let mut bytes_a = a.bytes;
     if tamper == "byte" { bytes_a[0][0] = b'9'; }
+    // TAMPER=ry: advise -R_b (same x, negated y: still on-curve, x == r) — the
+    // classic "is the advised point actually R?" attack. Only the folded
+    // equation can catch it.
+    let mut ry_b = b.ry;
+    if tamper == "ry" {
+        let p = hex::decode("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f").unwrap();
+        let pl = be_to_limbs(&p);
+        // y' = p - y  (limb-wise big-number subtraction, little-endian limbs)
+        let mut borrow = 0u128; let mut out = [0u64; 4];
+        for i in 0..4 { let d = (pl[i] as u128).wrapping_sub(ry_b[i] as u128).wrapping_sub(borrow); out[i] = d as u64; borrow = (d >> 127) & 1; }
+        ry_b = out;
+    }
 
     let holder_secret = [9u8; 32];
     let subject_root: [u8; 32] = { use sha2::Digest; let mut h = sha2::Sha256::new(); h.update([1u8]); h.update(holder_secret); h.finalize().into() };
@@ -83,8 +113,8 @@ fn main() {
     let verifier_pp = guest::preprocess_verifier_jmpr_elite_tlsn_real(shared, prover_pp.generators.to_verifier_setup(), Some(prover_pp.blindfold_setup()));
     macro_rules! ta { ($x:expr) => { TrustedAdvice::new($x) }; }
     let (tac, hint) = guest::commit_trusted_advice_jmpr_elite_tlsn_real(
-        ta!(a.r), ta!(a.s), ta!(bytes_a), ta!(a.blinder),
-        ta!(b.r), ta!(b.s), ta!(b.bytes), ta!(b.blinder),
+        ta!(a.r), ta!(a.s), ta!(bytes_a), ta!(a.blinder), ta!(a.ry),
+        ta!(b.r), ta!(b.s), ta!(b.bytes), ta!(b.blinder), ta!(ry_b),
         ta!(holder_secret), ta!(subject_root), &prover_pp);
     let vtac = tac.map(<PCS as ProofCommitmentScheme<F>>::commitment_into_verifier);
     let prove = guest::build_prover_jmpr_elite_tlsn_real(program, prover_pp.clone());
@@ -92,8 +122,8 @@ fn main() {
 
     let t = Instant::now();
     let (out, proof, io) = prove(
-        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, ta!(bytes_a), ta!(a.blinder),
-        b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, ta!(b.bytes), ta!(b.blinder),
+        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, ta!(bytes_a), ta!(a.blinder), ta!(a.ry),
+        b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, ta!(b.bytes), ta!(b.blinder), ta!(ry_b),
         a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, ta!(holder_secret), ta!(subject_root), partner_id,
         ws, we, 2_000_000, 15_000, 15, tac, hint);
     println!("prove: {:.2} s  panicked={}", t.elapsed().as_secs_f64(), io.panic);

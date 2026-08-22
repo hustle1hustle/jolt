@@ -25,6 +25,12 @@ use jolt::{end_cycle_tracking, start_cycle_tracking};
 use jolt_inlines_secp256k1::{ecdsa_verify, Secp256k1Fr, Secp256k1Point, UnwrapOrSpoilProof};
 use jolt_inlines_sha2::Sha256;
 
+mod batch;
+
+/// BATCH = true: one folded verification for both signatures (prover advises R_i.y).
+/// BATCH = false: two independent ecdsa_verify calls (the measured baseline).
+pub const BATCH: bool = true;
+
 pub const N: usize = 10;
 pub const STAY_BYTES: usize = 15;
 pub const DATA_BYTES: usize = N * STAY_BYTES;           // 150
@@ -57,6 +63,7 @@ fn jmpr_elite_tlsn_real(
     ext_dirs_a: [u8; DEPTH],
     bytes_a: jolt::TrustedAdvice<[[u8; 32]; DATA_ROWS]>,
     blind_a: jolt::TrustedAdvice<[u8; 16]>,
+    ry_a: jolt::TrustedAdvice<[u64; 4]>,     // advised R_a.y for batch mode
     // ── B ───────────────────────────────────────────────────────────────────
     hdr_b: [[u8; 32]; 2],
     r_b: jolt::TrustedAdvice<[u64; 4]>,
@@ -70,6 +77,7 @@ fn jmpr_elite_tlsn_real(
     ext_dirs_b: [u8; DEPTH],
     bytes_b: jolt::TrustedAdvice<[[u8; 32]; DATA_ROWS]>,
     blind_b: jolt::TrustedAdvice<[u8; 16]>,
+    ry_b: jolt::TrustedAdvice<[u64; 4]>,
     // ── shared ──────────────────────────────────────────────────────────────
     q: [u64; 8],
     dom_tc: [u8; DOM_LEN],           // blake3("tlsn_core::transcript::TranscriptCommitment")[..16]
@@ -94,16 +102,29 @@ fn jmpr_elite_tlsn_real(
     assert_eq32(&Sha256::digest(&m), &root);
     end_cycle_tracking("subject_binding");
 
-    let (am_a, ni_a, da_a) = one(
+    let (am_a, ni_a, da_a, z_a) = one(
         "A", &hdr_a, &*r_a.deref(), &*s_a.deref(), &q,
         &tc_bcs_a, &tc_path_a, &tc_dirs_a, &ext_bcs_a, ext_len_a as usize, &ext_path_a, &ext_dirs_a,
         bytes_a.deref(), blind_a.deref(), &dom_tc, &dom_ext, &expected_ext_a,
     );
-    let (am_b, ni_b, da_b) = one(
+    let (am_b, ni_b, da_b, z_b) = one(
         "B", &hdr_b, &*r_b.deref(), &*s_b.deref(), &q,
         &tc_bcs_b, &tc_path_b, &tc_dirs_b, &ext_bcs_b, ext_len_b as usize, &ext_path_b, &ext_dirs_b,
         bytes_b.deref(), blind_b.deref(), &dom_tc, &dom_ext, &expected_ext_b,
     );
+
+    if BATCH {
+        start_cycle_tracking("ecdsa_batch2");
+        let za = Secp256k1Fr::from_u64_arr(&z_a).unwrap_or_spoil_proof();
+        let zb = Secp256k1Fr::from_u64_arr(&z_b).unwrap_or_spoil_proof();
+        let ra = Secp256k1Fr::from_u64_arr(&*r_a.deref()).unwrap_or_spoil_proof();
+        let rb = Secp256k1Fr::from_u64_arr(&*r_b.deref()).unwrap_or_spoil_proof();
+        let sa = Secp256k1Fr::from_u64_arr(&*s_a.deref()).unwrap_or_spoil_proof();
+        let sb = Secp256k1Fr::from_u64_arr(&*s_b.deref()).unwrap_or_spoil_proof();
+        let qq = Secp256k1Point::from_u64_arr(&q).unwrap_or_spoil_proof();
+        batch::batch2_verify([&za, &zb], [&ra, &rb], [&sa, &sb], [&*ry_a.deref(), &*ry_b.deref()], &qq);
+        end_cycle_tracking("ecdsa_batch2");
+    }
 
     start_cycle_tracking("predicate_with_window");
     let mut total: u64 = 0;
@@ -142,19 +163,22 @@ fn one(
     ext_bcs: &[u8; EXT_MAX], ext_len: usize, ext_path: &[[u8; 32]; DEPTH], ext_dirs: &[u8; DEPTH],
     bytes_rows: &[[u8; 32]; DATA_ROWS], blinder: &[u8; 16],
     dom_tc: &[u8; DOM_LEN], dom_ext: &[u8; DOM_LEN], expected_ext: &[u8; EXT_MAX],
-) -> ([u64; N], [u64; N], [u64; N]) {
-    // 1. notary signed the 54-byte header
-    if tag == "A" { start_cycle_tracking("ecdsa_A"); } else { start_cycle_tracking("ecdsa_B"); }
+) -> ([u64; N], [u64; N], [u64; N], [u64; 4]) {
+    // 1. notary signed the 54-byte header — here only the digest; the signature
+    //    check is either done per-presentation (BATCH=false) or folded by the caller.
     let mut h54 = [0u8; 54];
     h54[..32].copy_from_slice(&hdr[0]);
     h54[32..].copy_from_slice(&hdr[1][..22]);
     let hd = Sha256::digest(&h54);
-    let z = Secp256k1Fr::from_u64_arr(&digest_to_scalar(&hd)).unwrap_or_spoil_proof();
-    let rr = Secp256k1Fr::from_u64_arr(r).unwrap_or_spoil_proof();
-    let ss = Secp256k1Fr::from_u64_arr(s).unwrap_or_spoil_proof();
-    let qq = Secp256k1Point::from_u64_arr(q).unwrap_or_spoil_proof();
-    ecdsa_verify(z, rr, ss, qq).unwrap_or_spoil_proof();
-    if tag == "A" { end_cycle_tracking("ecdsa_A"); } else { end_cycle_tracking("ecdsa_B"); }
+    if !BATCH {
+        if tag == "A" { start_cycle_tracking("ecdsa_A"); } else { start_cycle_tracking("ecdsa_B"); }
+        let z = Secp256k1Fr::from_u64_arr(&digest_to_scalar(&hd)).unwrap_or_spoil_proof();
+        let rr = Secp256k1Fr::from_u64_arr(r).unwrap_or_spoil_proof();
+        let ss = Secp256k1Fr::from_u64_arr(s).unwrap_or_spoil_proof();
+        let qq = Secp256k1Point::from_u64_arr(q).unwrap_or_spoil_proof();
+        ecdsa_verify(z, rr, ss, qq).unwrap_or_spoil_proof();
+        if tag == "A" { end_cycle_tracking("ecdsa_A"); } else { end_cycle_tracking("ecdsa_B"); }
+    }
     // root = last 32 bytes of the 54-byte header (id16 ‖ ver4 ‖ alg1 ‖ len1 ‖ root32)
     let mut root = [0u8; 32];
     root.copy_from_slice(&h54[22..54]);
@@ -204,7 +228,7 @@ fn one(
         k += 1;
     }
     if tag == "A" { end_cycle_tracking("parse_A"); } else { end_cycle_tracking("parse_B"); }
-    (am, ni, da)
+    (am, ni, da, digest_to_scalar(&hd))
 }
 
 /// rs_merkle: node = H(left‖right); dir 2 = this level's node was promoted (odd count).
