@@ -7,6 +7,7 @@ edition = "2021"
 guest = []
 
 [dependencies]
+serde = { version = "1", features = ["derive"], default-features = false }
 jolt = { package = "jolt-sdk", path = "../../../jolt-sdk" }
 jolt-inlines-secp256k1.workspace = true
 jolt-inlines-sha2.workspace = true

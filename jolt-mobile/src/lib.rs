@@ -215,8 +215,8 @@ pub fn prove_hotel_tier(
         predicate: "hotel-elite-tier/v1".into(),
     };
     let bundle = bincode::serde::encode_to_vec(
-        &rep_bundle::ProofBundle {
-            version: rep_bundle::BUNDLE_VERSION,
+        &rep_bundle::ProofBundleV2 {
+            version: rep_bundle::BUNDLE_VERSION_V2,
             program,
             subject,
             tag,
@@ -328,6 +328,78 @@ pub fn hotel_tier_selftest(elf: Vec<u8>) -> JoltProof {
     prove_hotel_tier(&elf, amounts, nights, subject, tag, q, top_k, top_k_sum_min, min_nights, min_long_stays, r, s)
 }
 
+
+// ── v2 (jmpr-elite/tlsn) selftest: measure the notary-anchored guest on device ──
+use guest_v2::{
+    build_prover_jmpr_elite_tlsn_real, build_verifier_jmpr_elite_tlsn_real,
+    commit_trusted_advice_jmpr_elite_tlsn_real, preprocess_prover_jmpr_elite_tlsn_real,
+    preprocess_shared_jmpr_elite_tlsn_real, preprocess_verifier_jmpr_elite_tlsn_real,
+};
+
+/// Prove the v2 (notary-anchored, batched-signature, ~2^20) guest from a flat
+/// input blob produced by the jmpr-elite-tlsn-real host (INPUTS_OUT). This is
+/// the P4.1 phone measurement: real tlsn attestation bytes, 2^20 bucket, on the
+/// device. Returns the same JoltProof timing record as hotel_tier.
+#[uniffi::export]
+pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
+    use guest_v2::inputs::V2Inputs;
+    let v: V2Inputs = bincode::serde::decode_from_slice(&inputs, rep_bundle::bincode_config())
+        .expect("decode V2Inputs").0;
+
+    rep_bundle::urs::ensure_cached(rep_bundle::urs::DEFAULT_MAX_LOG_N);
+    // v2 guest memory config: heap 262144, trace 1048576.
+    let mem = common::jolt_device::MemoryConfig { heap_size: 262144, ..Default::default() };
+    let mut program = jolt_sdk::guest::program::Program::new(&elf, &mem);
+    let shared = preprocess_shared_jmpr_elite_tlsn_real(&mut program).unwrap();
+    let prover_pp = preprocess_prover_jmpr_elite_tlsn_real(shared.clone());
+    let verifier_pp = preprocess_verifier_jmpr_elite_tlsn_real(
+        shared, prover_pp.generators.to_verifier_setup(), Some(prover_pp.blindfold_setup()));
+
+    macro_rules! ta { ($x:expr) => { TrustedAdvice::new($x) }; }
+    let (a, b) = (v.a.clone(), v.b.clone());
+    let (tac, hint) = commit_trusted_advice_jmpr_elite_tlsn_real(
+        ta!(a.r), ta!(a.s), ta!(a.bytes), ta!(a.blinder), ta!(a.ry),
+        ta!(b.r), ta!(b.s), ta!(b.bytes), ta!(b.blinder), ta!(b.ry),
+        ta!(v.holder_secret), ta!(v.subject_root), &prover_pp);
+    // Convert to the verifier commitment from the SAME commitment prove uses —
+    // commit_trusted_advice samples blinding, so re-committing would not match.
+    let vtac = tac.clone().map(<jolt_sdk::PCS as jolt_sdk::ProofCommitmentScheme<jolt_sdk::F>>::commitment_into_verifier);
+    let prove = build_prover_jmpr_elite_tlsn_real(program, prover_pp.clone());
+
+    let rss_before_bytes = current_rss_bytes();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let peak = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rss_before_bytes));
+    let sampler = { let s = stop.clone(); let pk = peak.clone();
+        std::thread::spawn(move || { while !s.load(std::sync::atomic::Ordering::Relaxed) {
+            pk.fetch_max(current_rss_bytes(), std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(50)); }
+            pk.fetch_max(current_rss_bytes(), std::sync::atomic::Ordering::Relaxed); }) };
+    let t0 = Instant::now();
+    let (out, proof, io) = prove(
+        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays, ta!(a.bytes), ta!(a.blinder), ta!(a.ry),
+        b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays, ta!(b.bytes), ta!(b.blinder), ta!(b.ry),
+        v.q, v.dom_tc, v.dom_ext, v.expected_ext_a, v.expected_ext_b, v.expected_len_a, v.expected_len_b,
+        ta!(v.holder_secret), ta!(v.subject_root), v.partner_id,
+        v.window_start_day, v.window_end_day, v.min_total, v.nightly_bar, v.min_nights,
+        tac, hint);
+    let prove_ms = t0.elapsed().as_millis() as u64;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed); let _ = sampler.join();
+    let peak_rss_bytes = peak.load(std::sync::atomic::Ordering::Relaxed);
+    let cycles = proof.trace_length as u64;
+
+    let verify = build_verifier_jmpr_elite_tlsn_real(verifier_pp);
+    let t1 = Instant::now();
+    let valid = verify(
+        a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays,
+        b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
+        v.q, v.dom_tc, v.dom_ext, v.expected_ext_a, v.expected_ext_b, v.expected_len_a, v.expected_len_b, v.partner_id,
+        v.window_start_day, v.window_end_day, v.min_total, v.nightly_bar, v.min_nights,
+        out, io.panic, vtac, proof);
+    let verify_ms = t1.elapsed().as_millis() as u64;
+
+    JoltProof { valid, cycles, prove_ms, verify_ms, peak_rss_bytes, rss_before_bytes, bundle: Vec::new() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +414,24 @@ mod tests {
             res.valid, res.cycles, res.prove_ms, res.verify_ms
         );
         assert!(res.valid);
+    }
+}
+
+#[cfg(test)]
+mod v2_selftest {
+    use super::*;
+    #[test]
+    fn jmpr_tlsn_selftest_desktop() {
+        // Same ELF + inputs the device will use; confirms the FFI logic before
+        // the iOS cross-build. Skips if the artifacts are absent.
+        let elf_p = "/tmp/jolt-guest-targets/jmpr-elite-tlsn-real-guest-jmpr_elite_tlsn_real/riscv64imac-unknown-none-elf/release/jmpr-elite-tlsn-real-guest";
+        let in_p = std::env::var("V2_INPUTS").unwrap_or_default();
+        if in_p.is_empty() || !std::path::Path::new(elf_p).exists() { eprintln!("skip: set V2_INPUTS + build the guest"); return; }
+        let elf = std::fs::read(elf_p).unwrap();
+        let inputs = std::fs::read(&in_p).unwrap();
+        let r = jmpr_tlsn_selftest(elf, inputs);
+        eprintln!("v2 selftest: valid={} cycles={} prove_ms={} verify_ms={} peak_rss={} MiB",
+            r.valid, r.cycles, r.prove_ms, r.verify_ms, r.peak_rss_bytes / 1048576);
+        assert!(r.valid, "v2 proof must verify");
     }
 }

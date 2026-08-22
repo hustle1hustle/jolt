@@ -3398,6 +3398,7 @@ name = "jmpr-elite-tlsn-real"
 version = "0.1.0"
 dependencies = [
  "bincode 2.0.1",
+ "blake3",
  "hex",
  "jmpr-elite-tlsn-real-guest",
  "jolt-inlines-secp256k1",
@@ -3418,6 +3419,7 @@ dependencies = [
  "jolt-inlines-secp256k1",
  "jolt-inlines-sha2",
  "jolt-sdk",
+ "serde",
 ]
 
 [[package]]
@@ -3832,6 +3834,7 @@ dependencies = [
  "common",
  "hex",
  "hotel-tier-zk-guest",
+ "jmpr-elite-tlsn-real-guest",
  "jolt-inlines-secp256k1",
  "jolt-inlines-sha2",
  "jolt-sdk",

@@ -122,6 +122,26 @@ fn main() {
     let (ws, we) = (20_089u64, 20_454u64);
     println!("вход: 2 НАСТОЯЩИЕ аттестации tlsn a49dd637 ({} / {}), стеев {} + {}, bcs {} + {} B", a.host, b.host, a.stays, b.stays, tc_len(a.stays as usize), tc_len(b.stays as usize));
 
+    if let Ok(ip) = std::env::var("INPUTS_OUT") {
+        use guest::inputs::{Src, V2Inputs};
+        let mk = |att: &Att, ry: [u64;4], bytes: [[u8;32]; DATA_ROWS]| Src {
+            hdr: att.hdr, r: att.r, s: att.s, ry,
+            tc_bcs: att.tc_bcs, tc_path: att.tc_path, tc_dirs: att.tc_dirs,
+            ext_bcs: att.ext_bcs, ext_len: att.ext_len, ext_path: att.ext_path, ext_dirs: att.ext_dirs,
+            stays: att.stays, bytes, blinder: att.blinder,
+        };
+
+        let v = V2Inputs {
+            a: mk(&a, a.ry, bytes_a), b: mk(&b, b.ry, b.bytes),
+            q: a.q, dom_tc: a.dom_tc, dom_ext: a.dom_ext,
+            expected_ext_a: expected_a, expected_ext_b: expected_b, expected_len_a, expected_len_b,
+            holder_secret, subject_root, partner_id,
+            window_start_day: ws, window_end_day: we, min_total: 2_000_000, nightly_bar: 15_000, min_nights: 15,
+        };
+        std::fs::write(&ip, bincode::serde::encode_to_vec(&v, bincode_config()).unwrap()).unwrap();
+        println!("INPUTS -> {ip}"); return;
+    }
+
     let mut program = guest::compile_jmpr_elite_tlsn_real("/tmp/jolt-guest-targets");
     let shared = guest::preprocess_shared_jmpr_elite_tlsn_real(&mut program).unwrap();
     let prover_pp = guest::preprocess_prover_jmpr_elite_tlsn_real(shared.clone());

@@ -17,6 +17,7 @@ path = "uniffi-bindgen.rs"
 # Proves airbnb+booking travel spend > threshold, hiding both amounts and the
 # total. Requires the `zk` feature (BlindFold) to hide the trace + commitment.
 guest = { package = "hotel-tier-zk-guest", path = "../examples/hotel-tier-zk/guest" }
+guest_v2 = { package = "jmpr-elite-tlsn-real-guest", path = "../examples/jmpr-elite-tlsn-real/guest" }
 jolt-sdk = { workspace = true, features = ["host", "zk"] }
 # host feature registers the secp256k1 / sha2 inline instruction expanders with
 # the ELF decoder — without them, decoding the precompiled guest ELF fails with

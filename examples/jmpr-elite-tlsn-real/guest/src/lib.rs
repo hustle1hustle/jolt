@@ -285,3 +285,33 @@ fn digest_to_scalar(d: &[u8; 32]) -> [u64; 4] {
     while i < 4 { let mut w = [0u8; 8]; w.copy_from_slice(&d[24 - i * 8..32 - i * 8]); out[i] = u64::from_be_bytes(w); i += 1; }
     out
 }
+
+/// Host-only: a flat, serializable snapshot of every guest input, so the
+/// on-device prover (jolt-mobile) can run this exact proof from a blob without
+/// re-deriving anything. Excluded from the no_std guest build.
+#[cfg(not(feature = "guest"))]
+pub mod inputs {
+    use super::{DATA_ROWS, DEPTH, DOM_LEN, EXT_MAX, TC_ROWS};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize, Clone)]
+    pub struct Src {
+        pub hdr: [[u8; 32]; 2],
+        pub r: [u64; 4], pub s: [u64; 4], pub ry: [u64; 4],
+        pub tc_bcs: [[u8; 32]; TC_ROWS], pub tc_path: [[u8; 32]; DEPTH], pub tc_dirs: [u8; DEPTH],
+        pub ext_bcs: [u8; EXT_MAX], pub ext_len: u64, pub ext_path: [[u8; 32]; DEPTH], pub ext_dirs: [u8; DEPTH],
+        pub stays: u64,
+        pub bytes: [[u8; 32]; DATA_ROWS], pub blinder: [u8; 16],
+    }
+
+    #[derive(Serialize, Deserialize, Clone)]
+    pub struct V2Inputs {
+        pub a: Src, pub b: Src,
+        pub q: [u64; 8], pub dom_tc: [u8; DOM_LEN], pub dom_ext: [u8; DOM_LEN],
+        pub expected_ext_a: [u8; EXT_MAX], pub expected_ext_b: [u8; EXT_MAX],
+        pub expected_len_a: u64, pub expected_len_b: u64,
+        pub holder_secret: [u8; 32], pub subject_root: [u8; 32], pub partner_id: [u8; 32],
+        pub window_start_day: u64, pub window_end_day: u64,
+        pub min_total: u64, pub nightly_bar: u64, pub min_nights: u64,
+    }
+}
