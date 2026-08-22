@@ -3394,6 +3394,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "jmpr-elite-tlsn-real"
+version = "0.1.0"
+dependencies = [
+ "bincode 2.0.1",
+ "hex",
+ "jmpr-elite-tlsn-real-guest",
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+ "k256",
+ "libc",
+ "rep-bundle",
+ "serde_json",
+ "sha2 0.11.0",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "jmpr-elite-tlsn-real-guest"
+version = "0.1.0"
+dependencies = [
+ "jolt-inlines-secp256k1",
+ "jolt-inlines-sha2",
+ "jolt-sdk",
+]
+
+[[package]]
 name = "jmpr-elite-zk"
 version = "0.1.0"
 dependencies = [
