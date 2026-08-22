@@ -36,9 +36,24 @@ pub const BATCH: bool = true;
 /// bytes — one ELF for any account size. Padding a RangeSet is impossible (it
 /// indexes real transcript bytes), so variable length is the only honest shape.
 pub const N_MAX: usize = 10;
-pub const STAY_BYTES: usize = 15;
-pub const DATA_MAX: usize = N_MAX * STAY_BYTES;          // 150
-pub const DATA_ROWS: usize = (DATA_MAX + 31) / 32;       // 5
+/// Each field is committed together with its JSON KEY, so the leaf under the
+/// signed root binds not just the digits but that they are the value of
+/// `"amount"`, `"nights"`, `"checkout_day"`. Without this a prover could commit
+/// ranges over any favourable digit run in the genuine transcript (a hotelId, a
+/// timestamp) and relabel it as spend — the notary only attests byte ranges, not
+/// their JSON meaning. Per-stay committed bytes:
+///   "amount":NNNNNNNN  (9 key + 8 digits = 17)
+///   "nights":NN        (9 key + 2 digits = 11)
+///   "checkout_day":NNNNN (15 key + 5 digits = 20)
+pub const K_AMOUNT: &[u8] = b"\"amount\":";          // 9
+pub const K_NIGHTS: &[u8] = b"\"nights\":";          // 9
+pub const K_DAY: &[u8] = b"\"checkout_day\":";       // 15
+pub const AM_KEY: usize = 9;  pub const AM_DIG: usize = 8;
+pub const NI_KEY: usize = 9;  pub const NI_DIG: usize = 2;
+pub const DA_KEY: usize = 15; pub const DA_DIG: usize = 5;
+pub const STAY_BYTES: usize = AM_KEY + AM_DIG + NI_KEY + NI_DIG + DA_KEY + DA_DIG; // 48
+pub const DATA_MAX: usize = N_MAX * STAY_BYTES;          // 480
+pub const DATA_ROWS: usize = (DATA_MAX + 31) / 32;       // 15
 /// bcs(TranscriptCommitment::Hash(PlaintextHash)) = 3 + 16·ranges + 2 + 32, with
 /// ranges = 3·stays. At N_MAX: 517. The 32-byte hash is the LAST 32 bytes.
 pub const RANGES_PER_STAY: usize = 3;
@@ -241,15 +256,24 @@ fn one(
     assert_eq32(&merkle_up(&ext_leaf, ext_path, ext_dirs), &root);
     if tag == "A" { end_cycle_tracking("host_leaf_A"); } else { end_cycle_tracking("host_leaf_B"); }
 
-    // 4. parse digits
+    // 4. parse digits — but first assert each field's committed bytes are
+    //    literally `"amount":` / `"nights":` / `"checkout_day":` followed by the
+    //    digits. This is what binds the digits to their JSON meaning: the leaf is
+    //    under the signed root, so the key prefix is attested too, and a prover
+    //    can no longer commit an arbitrary digit run and call it spend.
     if tag == "A" { start_cycle_tracking("parse_A"); } else { start_cycle_tracking("parse_B"); }
     let mut am = [0u64; N_MAX]; let mut ni = [0u64; N_MAX]; let mut da = [0u64; N_MAX];
     let mut k = 0usize;
     while k < stays {
         let o = k * STAY_BYTES;
-        am[k] = digits(&pre[o..o + 8]);
-        ni[k] = digits(&pre[o + 8..o + 10]);
-        da[k] = digits(&pre[o + 10..o + 15]);
+        assert_key(&pre[o..o + AM_KEY], K_AMOUNT);
+        am[k] = digits(&pre[o + AM_KEY..o + AM_KEY + AM_DIG]);
+        let no = o + AM_KEY + AM_DIG;                                  // 17
+        assert_key(&pre[no..no + NI_KEY], K_NIGHTS);
+        ni[k] = digits(&pre[no + NI_KEY..no + NI_KEY + NI_DIG]);
+        let do_ = no + NI_KEY + NI_DIG;                               // 28
+        assert_key(&pre[do_..do_ + DA_KEY], K_DAY);
+        da[k] = digits(&pre[do_ + DA_KEY..do_ + DA_KEY + DA_DIG]);
         k += 1;
     }
     if tag == "A" { end_cycle_tracking("parse_A"); } else { end_cycle_tracking("parse_B"); }
@@ -280,6 +304,12 @@ fn digits(b: &[u8]) -> u64 {
     v
 }
 fn assert_eq32(a: &[u8; 32], b: &[u8; 32]) { let mut i = 0usize; while i < 32 { if a[i] != b[i] { panic!("hash mismatch"); } i += 1; } }
+/// The committed field prefix must be exactly the JSON key. Spoils the proof
+/// (panic) on any mismatch — this is the semantic binding of Finding 1.
+fn assert_key(got: &[u8], want: &[u8]) {
+    if got.len() != want.len() { panic!("bad key len"); }
+    let mut i = 0usize; while i < want.len() { if got[i] != want[i] { panic!("bad key"); } i += 1; }
+}
 fn digest_to_scalar(d: &[u8; 32]) -> [u64; 4] {
     let mut out = [0u64; 4]; let mut i = 0usize;
     while i < 4 { let mut w = [0u8; 8]; w.copy_from_slice(&d[24 - i * 8..32 - i * 8]); out[i] = u64::from_be_bytes(w); i += 1; }

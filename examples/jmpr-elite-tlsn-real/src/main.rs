@@ -208,5 +208,8 @@ fn main() {
         b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
         a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, partner_id, ws, we, 2_000_000, 15_000, 15,
         out, io.panic, vtac_for_verify, proof);
-    println!("verify: {:.3} s  valid={ok}", t.elapsed().as_secs_f64());
+    // A panicked run also "verifies" (it faithfully proves the guest trapped);
+    // the verdict must require !io.panic, exactly as partner_verify_v2 does.
+    let granted = ok && !io.panic;
+    println!("verify: {:.3} s  valid={ok}  panicked={}  => granted={granted}", t.elapsed().as_secs_f64(), io.panic);
 }

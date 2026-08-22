@@ -389,13 +389,18 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
 
     let verify = build_verifier_jmpr_elite_tlsn_real(verifier_pp);
     let t1 = Instant::now();
-    let valid = verify(
+    let verified = verify(
         a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays,
         b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
         v.q, v.dom_tc, v.dom_ext, v.expected_ext_a, v.expected_ext_b, v.expected_len_a, v.expected_len_b, v.partner_id,
         v.window_start_day, v.window_end_day, v.min_total, v.nightly_bar, v.min_nights,
         out, io.panic, vtac, proof);
     let verify_ms = t1.elapsed().as_millis() as u64;
+    // A proof of a PANICKED run also "verifies" — it faithfully proves the guest
+    // ran and trapped. The predicate is enforced by assert!(ok), so a
+    // non-qualifying run panics; valid must therefore require !io.panic, exactly
+    // as hotel_tier does and as partner_verify_v2 checks separately.
+    let valid = verified && !io.panic;
 
     JoltProof { valid, cycles, prove_ms, verify_ms, peak_rss_bytes, rss_before_bytes, bundle: Vec::new() }
 }
