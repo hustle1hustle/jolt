@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 use jolt_sdk::{ProofCommitmentScheme, TrustedAdvice, F, PCS};
-use rep_bundle::bincode_config;
+use rep_bundle::{bincode_config, sha256 as bsha, AttestedSource, Envelope, ProgramDescriptor, ProofBundle, PublicInputs, BUNDLE_VERSION};
 use serde_json::Value;
 use k256::{elliptic_curve::{ops::Reduce, sec1::{FromEncodedPoint, ToEncodedPoint}, PrimeField}, AffinePoint, ProjectivePoint, Scalar, U256};
 use sha2::Digest as _;
@@ -79,6 +79,15 @@ fn load(path: &str) -> Att {
     }
 }
 
+fn to_source(a: &Att, ext_len: u64) -> AttestedSource {
+    let mut uid = [0u8; 16]; uid.copy_from_slice(&a.hdr[0][..16]);
+    AttestedSource {
+        uid, header_rows: a.hdr, sig_r: a.r, sig_s: a.s, stays: a.stays,
+        tc_bcs_rows: a.tc_bcs.to_vec(), tc_path: a.tc_path.to_vec(), tc_dirs: a.tc_dirs.to_vec(),
+        ext_bcs: a.ext_bcs, ext_len, ext_path: a.ext_path.to_vec(), ext_dirs: a.ext_dirs.to_vec(),
+    }
+}
+
 fn main() {
     tracing_subscriber::fmt::init();
     let a = load(&std::env::var("ATT_A").expect("ATT_A"));
@@ -123,6 +132,7 @@ fn main() {
         ta!(b.r), ta!(b.s), ta!(b.bytes), ta!(b.blinder), ta!(ry_b),
         ta!(holder_secret), ta!(subject_root), &prover_pp);
     let vtac = tac.map(<PCS as ProofCommitmentScheme<F>>::commitment_into_verifier);
+    let vtac_for_verify = vtac.clone();
     let prove = guest::build_prover_jmpr_elite_tlsn_real(program, prover_pp.clone());
     let verify = guest::build_verifier_jmpr_elite_tlsn_real(verifier_pp);
 
@@ -135,11 +145,48 @@ fn main() {
     println!("prove: {:.2} s  panicked={}", t.elapsed().as_secs_f64(), io.panic);
     let pb = bincode::serde::encode_to_vec(&proof, bincode_config()).unwrap();
     println!("proof: {} B", pb.len());
+
+    // ── bundle v4 (JmprEliteV2): everything the partner verifies against, and
+    //    nothing the phone keeps private. BUNDLE_OUT=<path> to write it.
+    if let Ok(out_path) = std::env::var("BUNDLE_OUT") {
+        let elf_path = "/tmp/jolt-guest-targets/jmpr-elite-tlsn-real-guest-jmpr_elite_tlsn_real/riscv64imac-unknown-none-elf/release/jmpr-elite-tlsn-real-guest";
+        let elf = std::fs::read(elf_path).expect("guest ELF");
+        let program_desc = ProgramDescriptor {
+            elf_sha256: bsha(&elf),
+            max_input_size: 4096, max_trusted_advice_size: 4096, max_untrusted_advice_size: 0,
+            max_output_size: 4096, stack_size: 65536, heap_size: 262144, max_trace_length: 1048576,
+            toolchain: "rust-1.95".into(), predicate: "jmpr-elite/v2".into(),
+        };
+        // the NOTARY's point, from its limbs
+        let mut px = [0u8; 32]; let mut py = [0u8; 32];
+        for (i, limb) in a.q.iter().enumerate() {
+            let (arr, k) = if i < 4 { (&mut px, i) } else { (&mut py, i - 4) };
+            arr[(3 - k) * 8..(4 - k) * 8].copy_from_slice(&limb.to_be_bytes());
+        }
+        let tac_bytes = bincode::serde::encode_to_vec(&vtac, bincode_config()).unwrap();
+        let bundle = ProofBundle {
+            version: BUNDLE_VERSION, program: program_desc.clone(),
+            inputs: PublicInputs::JmprEliteV2 {
+                subject_pairwise: out, partner_id,
+                a: to_source(&a, expected_len_a), b: to_source(&b, expected_len_b),
+                notary_q: a.q, window_start_day: ws, window_end_day: we,
+                min_total_cents: 2_000_000, nightly_bar_cents: 15_000, min_nights: 15,
+            },
+            q: a.q,
+            envelope: Envelope { signer_pubkey_x: px, signer_pubkey_y: py,
+                issued_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+                nonce: { let mut n = [0u8; 16]; n.copy_from_slice(&bsha(&pb)[..16]); n } },
+            panicked: io.panic, ta_commitment_bytes: tac_bytes, proof_bytes: pb.clone(),
+        };
+        let enc = bincode::serde::encode_to_vec(&bundle, bincode_config()).unwrap();
+        std::fs::write(&out_path, &enc).unwrap();
+        println!("BUNDLE v4 -> {out_path} ({} B) program_id={}", enc.len(), hex::encode(program_desc.program_id()));
+    }
     let t = Instant::now();
     let ok = verify(
         a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs, stays_a,
         b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
         a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, partner_id, ws, we, 2_000_000, 15_000, 15,
-        out, io.panic, vtac, proof);
+        out, io.panic, vtac_for_verify, proof);
     println!("verify: {:.3} s  valid={ok}", t.elapsed().as_secs_f64());
 }

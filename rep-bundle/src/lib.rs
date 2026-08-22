@@ -5,4 +5,4 @@
 pub mod bundle;
 pub mod urs;
 
-pub use bundle::{bincode_config, sha256, Envelope, ProgramDescriptor, ProofBundle, ProofBundleV2, PublicInputs, BUNDLE_VERSION, BUNDLE_VERSION_V2};
+pub use bundle::{bincode_config, sha256, AttestedSource, Envelope, ProgramDescriptor, ProofBundle, ProofBundleV2, PublicInputs, BUNDLE_VERSION, BUNDLE_VERSION_V2};

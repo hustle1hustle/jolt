@@ -170,6 +170,22 @@ pub enum PublicInputs {
         min_nights: u64,
         min_long_stays: u64,
     },
+    /// `jmpr-elite/v2` — anchored to the NOTARY's attestations, no REP signature.
+    /// The partner pins the notary's key; REP is not a trusted party for the data.
+    JmprEliteV2 {
+        subject_pairwise: [u8; 32],
+        partner_id: [u8; 32],
+        a: AttestedSource,
+        b: AttestedSource,
+        /// Notary's public point as limbs, the shape the guest consumes. Equal to
+        /// the envelope's snapshot; carried here so the verifier pins one value.
+        notary_q: [u64; 8],
+        window_start_day: u64,
+        window_end_day: u64,
+        min_total_cents: u64,
+        nightly_bar_cents: u64,
+        min_nights: u64,
+    },
     /// `jmpr-elite/v1` — one signature over booking ‖ airbnb; pairwise subject.
     JmprElite {
         /// SHA256(0x02 ‖ holder_secret ‖ partner_id): the guest's output, and
@@ -186,6 +202,33 @@ pub enum PublicInputs {
         nightly_bar_cents: u64,
         min_nights: u64,
     },
+}
+
+/// One notarised source as the v2 guest takes it. Everything here is public:
+/// the header and paths are what the notary signed and the tree it signed over;
+/// the committed digits and blinder are NOT here — they never leave the phone.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct AttestedSource {
+    /// The attestation `Uid` — bytes 0..16 of the header, surfaced as its own
+    /// field so the replay registry at the grant keys on it without parsing bcs.
+    pub uid: [u8; 16],
+    /// bcs(Header), 54 bytes, as two 32-byte rows (serde stops at 32).
+    pub header_rows: [[u8; 32]; 2],
+    pub sig_r: [u64; 4],
+    pub sig_s: [u64; 4],
+    /// Number of stays committed (≤ N_MAX in the guest). Derives the bcs and
+    /// data lengths; the guest cross-checks it against the bcs range count.
+    pub stays: u64,
+    /// bcs(TranscriptCommitment::Hash(..)) padded to 17 rows; first tc_len(stays) bytes used.
+    pub tc_bcs_rows: Vec<[u8; 32]>,
+    pub tc_path: Vec<[u8; 32]>,
+    pub tc_dirs: Vec<u8>,
+    /// bcs(Extension{rep.host, host}) padded to 32; `ext_len` is the real length
+    /// and is the PARTNER's pinned value, never the prover's.
+    pub ext_bcs: [u8; 32],
+    pub ext_len: u64,
+    pub ext_path: Vec<[u8; 32]>,
+    pub ext_dirs: Vec<u8>,
 }
 
 /// What makes a bundle verifiable years later, when nothing it refers to is
@@ -228,6 +271,10 @@ impl ProofBundle {
             PublicInputs::HotelTier { top_k, top_k_sum_min, min_nights, min_long_stays, .. } => format!(
                 "top-{} stays average > ${:.2}/night AND >= {} stays of >= {} nights",
                 top_k, *top_k_sum_min as f64 / (*top_k).max(1) as f64 / 100.0, min_long_stays, min_nights,
+            ),
+            PublicInputs::JmprEliteV2 { min_total_cents, nightly_bar_cents, min_nights, window_start_day, window_end_day, a, b, .. } => format!(
+                "[v2 · notary-anchored · {}+{} stays] spend in days [{}, {}) >= ${:.0} OR >= {} nights at > ${:.0}/night",
+                a.stays, b.stays, window_start_day, window_end_day, *min_total_cents as f64 / 100.0, min_nights, *nightly_bar_cents as f64 / 100.0,
             ),
             PublicInputs::JmprElite { min_total_cents, nightly_bar_cents, min_nights, window_start, window_end, .. } => format!(
                 "spend in [{}, {}) >= ${:.0} OR >= {} nights at > ${:.0}/night",

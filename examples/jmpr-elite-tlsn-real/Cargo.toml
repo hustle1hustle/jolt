@@ -11,6 +11,11 @@ default = ["zk"]
 zk = ["jolt-sdk/zk"]
 
 
+[[bin]]
+name = "partner-verify-v2"
+path = "src/bin/partner_verify_v2.rs"
+required-features = ["zk"]
+
 [dependencies]
 jolt-sdk = { workspace = true, features = ["host"] }
 # Linked for their side effect only: the secp256k1/sha2 inlines register
@@ -24,6 +29,7 @@ guest = { package = "jmpr-elite-tlsn-real-guest", path = "./guest" }
 k256 = { version = "0.13", features = ["ecdsa"] }
 hex.workspace = true
 serde_json = "1"
+blake3 = "1"
 sha2.workspace = true
 libc = "0.2"
 bincode.workspace = true
