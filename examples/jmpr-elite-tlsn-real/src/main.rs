@@ -10,7 +10,7 @@ use rep_bundle::bincode_config;
 use serde_json::Value;
 use k256::{elliptic_curve::{ops::Reduce, sec1::{FromEncodedPoint, ToEncodedPoint}, PrimeField}, AffinePoint, ProjectivePoint, Scalar, U256};
 use sha2::Digest as _;
-use guest::{DATA_BYTES, DATA_ROWS, DEPTH, DOM_LEN, EXT_MAX, TC_BCS, TC_ROWS};
+use guest::{DATA_ROWS, DEPTH, DOM_LEN, EXT_MAX, N_MAX, STAY_BYTES, TC_ROWS, tc_len};
 
 fn hx(s: &str) -> Vec<u8> { hex::decode(s).expect("hex") }
 fn be_to_limbs(b: &[u8]) -> [u64; 4] {
@@ -30,6 +30,7 @@ struct Att {
     tc_bcs: [[u8; 32]; TC_ROWS], tc_path: [[u8; 32]; DEPTH], tc_dirs: [u8; DEPTH],
     ext_bcs: [u8; EXT_MAX], ext_len: u64, ext_path: [[u8; 32]; DEPTH], ext_dirs: [u8; DEPTH],
     bytes: [[u8; 32]; DATA_ROWS], blinder: [u8; 16],
+    stays: u64,
     ry: [u64; 4],
     dom_tc: [u8; DOM_LEN], dom_ext: [u8; DOM_LEN], host: String,
 }
@@ -37,8 +38,9 @@ struct Att {
 fn load(path: &str) -> Att {
     let j: Value = serde_json::from_str(&std::fs::read_to_string(path).expect(path)).unwrap();
     let hdr = hx(j["header_bcs_hex"].as_str().unwrap()); assert_eq!(hdr.len(), 54, "bcs(Header) must be 54 B");
-    let tc = hx(j["tc"]["bcs_hex"].as_str().unwrap()); assert_eq!(tc.len(), TC_BCS, "tc bcs length differs from guest constant");
-    let data = hx(j["tc"]["committed_bytes_hex"].as_str().unwrap()); assert_eq!(data.len(), DATA_BYTES);
+    let data = hx(j["tc"]["committed_bytes_hex"].as_str().unwrap());
+    assert_eq!(data.len() % STAY_BYTES, 0); let stays = data.len() / STAY_BYTES; assert!(stays >= 1 && stays <= N_MAX, "stays {stays} outside 1..={N_MAX}");
+    let tc = hx(j["tc"]["bcs_hex"].as_str().unwrap()); assert_eq!(tc.len(), tc_len(stays), "tc bcs length must match 3·stays ranges");
     let ext = hx(j["ext"]["bcs_hex"].as_str().unwrap()); assert!(ext.len() <= EXT_MAX);
     let xy = hx(j["notary_pubkey_xy_hex"].as_str().unwrap()); assert_eq!(xy.len(), 64);
     let mut q = [0u64; 8]; q[..4].copy_from_slice(&be_to_limbs(&xy[..32])); q[4..].copy_from_slice(&be_to_limbs(&xy[32..]));
@@ -70,6 +72,7 @@ fn load(path: &str) -> Att {
         tc_bcs: rows::<TC_ROWS>(&tc), tc_path, tc_dirs,
         ext_bcs: arr::<EXT_MAX>(&ext), ext_len: ext.len() as u64, ext_path, ext_dirs,
         bytes: rows::<DATA_ROWS>(&data), blinder: arr::<16>(&hx(j["tc"]["blinder_hex"].as_str().unwrap())),
+        stays: stays as u64,
         ry,
         dom_tc: arr::<DOM_LEN>(&hx(j["tc"]["domain_hex"].as_str().unwrap())), dom_ext: arr::<DOM_LEN>(&hx(j["ext"]["domain_hex"].as_str().unwrap())),
         host: j["ext"]["host"].as_str().unwrap().to_string(),
@@ -93,6 +96,7 @@ fn main() {
     // TAMPER=ry: advise -R_b (same x, negated y: still on-curve, x == r) — the
     // classic "is the advised point actually R?" attack. Only the folded
     // equation can catch it.
+    let stays_a = if tamper == "stays" { a.stays - 1 } else { a.stays };
     let mut ry_b = b.ry;
     if tamper == "ry" {
         let p = hex::decode("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f").unwrap();
@@ -107,7 +111,7 @@ fn main() {
     let subject_root: [u8; 32] = { use sha2::Digest; let mut h = sha2::Sha256::new(); h.update([1u8]); h.update(holder_secret); h.finalize().into() };
     let partner_id = [0x4au8; 32];
     let (ws, we) = (20_089u64, 20_454u64);
-    println!("вход: 2 НАСТОЯЩИЕ аттестации tlsn a49dd637 ({} / {}), заголовок 54 B, bcs коммитмента {} B, {} B цифр", a.host, b.host, TC_BCS, DATA_BYTES);
+    println!("вход: 2 НАСТОЯЩИЕ аттестации tlsn a49dd637 ({} / {}), стеев {} + {}, bcs {} + {} B", a.host, b.host, a.stays, b.stays, tc_len(a.stays as usize), tc_len(b.stays as usize));
 
     let mut program = guest::compile_jmpr_elite_tlsn_real("/tmp/jolt-guest-targets");
     let shared = guest::preprocess_shared_jmpr_elite_tlsn_real(&mut program).unwrap();
@@ -124,8 +128,8 @@ fn main() {
 
     let t = Instant::now();
     let (out, proof, io) = prove(
-        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs, ta!(bytes_a), ta!(a.blinder), ta!(a.ry),
-        b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, ta!(b.bytes), ta!(b.blinder), ta!(ry_b),
+        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs, stays_a, ta!(bytes_a), ta!(a.blinder), ta!(a.ry),
+        b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays, ta!(b.bytes), ta!(b.blinder), ta!(ry_b),
         a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, ta!(holder_secret), ta!(subject_root), partner_id,
         ws, we, 2_000_000, 15_000, 15, tac, hint);
     println!("prove: {:.2} s  panicked={}", t.elapsed().as_secs_f64(), io.panic);
@@ -133,8 +137,8 @@ fn main() {
     println!("proof: {} B", pb.len());
     let t = Instant::now();
     let ok = verify(
-        a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs,
-        b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs,
+        a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs, stays_a,
+        b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
         a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, partner_id, ws, we, 2_000_000, 15_000, 15,
         out, io.panic, vtac, proof);
     println!("verify: {:.3} s  valid={ok}", t.elapsed().as_secs_f64());

@@ -31,15 +31,21 @@ mod batch;
 /// BATCH = false: two independent ecdsa_verify calls (the measured baseline).
 pub const BATCH: bool = true;
 
-pub const N: usize = 10;
+/// Upper bound on stays per presentation. The guest takes the ACTUAL count as a
+/// public input (`stays_a`, `stays_b` ≤ N_MAX) and hashes exactly that many
+/// bytes — one ELF for any account size. Padding a RangeSet is impossible (it
+/// indexes real transcript bytes), so variable length is the only honest shape.
+pub const N_MAX: usize = 10;
 pub const STAY_BYTES: usize = 15;
-pub const DATA_BYTES: usize = N * STAY_BYTES;           // 150
-pub const DATA_ROWS: usize = (DATA_BYTES + 31) / 32;     // 5
-/// bcs(TranscriptCommitment::Hash(PlaintextHash)) for 30 ranges: 3 + 30×16 + 2 + 32 = 517.
-/// The 32-byte hash sits at the END; everything before it is public structure.
-pub const TC_BCS: usize = 517;
-pub const TC_ROWS: usize = (TC_BCS + 31) / 32;           // 17
-pub const TC_HASH_OFF: usize = TC_BCS - 32;              // 485
+pub const DATA_MAX: usize = N_MAX * STAY_BYTES;          // 150
+pub const DATA_ROWS: usize = (DATA_MAX + 31) / 32;       // 5
+/// bcs(TranscriptCommitment::Hash(PlaintextHash)) = 3 + 16·ranges + 2 + 32, with
+/// ranges = 3·stays. At N_MAX: 517. The 32-byte hash is the LAST 32 bytes.
+pub const RANGES_PER_STAY: usize = 3;
+pub const TC_MAX: usize = 3 + 16 * RANGES_PER_STAY * N_MAX + 2 + 32;   // 517
+pub const TC_ROWS: usize = (TC_MAX + 31) / 32;            // 17
+#[inline(always)] pub const fn tc_len(stays: usize) -> usize { 3 + 16 * RANGES_PER_STAY * stays + 2 + 32 }
+#[inline(always)] pub const fn data_len(stays: usize) -> usize { stays * STAY_BYTES }
 /// bcs(Extension{id:"rep.host", value:host}) ≤ 1+8+1+HOST_MAX; padded to rows.
 pub const EXT_MAX: usize = 32;
 pub const DEPTH: usize = 3;                              // 6 leaves → 3 levels
@@ -61,6 +67,7 @@ fn jmpr_elite_tlsn_real(
     ext_len_a: u64,
     ext_path_a: [[u8; 32]; DEPTH],
     ext_dirs_a: [u8; DEPTH],
+    stays_a: u64,                    // public: how many stays are committed (≤ N_MAX)
     bytes_a: jolt::TrustedAdvice<[[u8; 32]; DATA_ROWS]>,
     blind_a: jolt::TrustedAdvice<[u8; 16]>,
     ry_a: jolt::TrustedAdvice<[u64; 4]>,     // advised R_a.y for batch mode
@@ -75,6 +82,7 @@ fn jmpr_elite_tlsn_real(
     ext_len_b: u64,
     ext_path_b: [[u8; 32]; DEPTH],
     ext_dirs_b: [u8; DEPTH],
+    stays_b: u64,
     bytes_b: jolt::TrustedAdvice<[[u8; 32]; DATA_ROWS]>,
     blind_b: jolt::TrustedAdvice<[u8; 16]>,
     ry_b: jolt::TrustedAdvice<[u64; 4]>,
@@ -108,11 +116,13 @@ fn jmpr_elite_tlsn_real(
         "A", &hdr_a, &*r_a.deref(), &*s_a.deref(), &q,
         &tc_bcs_a, &tc_path_a, &tc_dirs_a, &ext_bcs_a, ext_len_a as usize, &ext_path_a, &ext_dirs_a,
         bytes_a.deref(), blind_a.deref(), &dom_tc, &dom_ext, &expected_ext_a, expected_len_a as usize,
+        stays_a as usize,
     );
     let (am_b, ni_b, da_b, z_b) = one(
         "B", &hdr_b, &*r_b.deref(), &*s_b.deref(), &q,
         &tc_bcs_b, &tc_path_b, &tc_dirs_b, &ext_bcs_b, ext_len_b as usize, &ext_path_b, &ext_dirs_b,
         bytes_b.deref(), blind_b.deref(), &dom_tc, &dom_ext, &expected_ext_b, expected_len_b as usize,
+        stays_b as usize,
     );
 
     if BATCH {
@@ -132,7 +142,7 @@ fn jmpr_elite_tlsn_real(
     let mut total: u64 = 0;
     let mut qualifying: u64 = 0;
     let mut k = 0usize;
-    while k < N {
+    while k < N_MAX {
         if da_a[k] >= window_start_day && da_a[k] < window_end_day {
             total = total.wrapping_add(am_a[k]);
             if ni_a[k] > 0 && am_a[k] / ni_a[k] > nightly_bar { qualifying = qualifying.wrapping_add(ni_a[k]); }
@@ -165,7 +175,11 @@ fn one(
     ext_bcs: &[u8; EXT_MAX], ext_len: usize, ext_path: &[[u8; 32]; DEPTH], ext_dirs: &[u8; DEPTH],
     bytes_rows: &[[u8; 32]; DATA_ROWS], blinder: &[u8; 16],
     dom_tc: &[u8; DOM_LEN], dom_ext: &[u8; DOM_LEN], expected_ext: &[u8; EXT_MAX], expected_len: usize,
-) -> ([u64; N], [u64; N], [u64; N], [u64; 4]) {
+    stays: usize,
+) -> ([u64; N_MAX], [u64; N_MAX], [u64; N_MAX], [u64; 4]) {
+    if stays == 0 || stays > N_MAX { panic!("stays out of range"); }
+    let dlen = data_len(stays);
+    let tlen = tc_len(stays);
     // 1. notary signed the 54-byte header — here only the digest; the signature
     //    check is either done per-presentation (BATCH=false) or folded by the caller.
     let mut h54 = [0u8; 54];
@@ -188,19 +202,24 @@ fn one(
     // 2. commitment leaf: recompute the inner hash from the preimage, splice it into
     //    the public bcs, hash with the domain, walk to root
     if tag == "A" { start_cycle_tracking("commit_leaf_A"); } else { start_cycle_tracking("commit_leaf_B"); }
-    let mut pre = [0u8; DATA_BYTES + 16];
+    // preimage = digits[..dlen] ‖ blinder — hashed over exactly dlen + 16 bytes
+    let mut pre = [0u8; DATA_MAX + 16];
     let mut i = 0usize;
-    while i < DATA_BYTES { pre[i] = bytes_rows[i / 32][i % 32]; i += 1; }
-    pre[DATA_BYTES..].copy_from_slice(blinder);
-    let inner = Sha256::digest(&pre);
-    let mut leaf_pre = [0u8; DOM_LEN + TC_BCS];
+    while i < dlen { pre[i] = bytes_rows[i / 32][i % 32]; i += 1; }
+    pre[dlen..dlen + 16].copy_from_slice(blinder);
+    let inner = Sha256::digest(&pre[..dlen + 16]);
+    // leaf preimage = domain ‖ bcs[..tlen]; the bcs must ALSO declare `stays·3`
+    // ranges (byte 2 is the ULEB128 range count for ≤127), else a prover could
+    // claim fewer stays than the commitment covers and hash a truncated bcs.
+    let mut leaf_pre = [0u8; DOM_LEN + TC_MAX];
     leaf_pre[..DOM_LEN].copy_from_slice(dom_tc);
     i = 0;
-    while i < TC_BCS { leaf_pre[DOM_LEN + i] = tc_bcs[i / 32][i % 32]; i += 1; }
+    while i < tlen { leaf_pre[DOM_LEN + i] = tc_bcs[i / 32][i % 32]; i += 1; }
+    if leaf_pre[DOM_LEN + 2] as usize != RANGES_PER_STAY * stays { panic!("range count mismatch"); }
     // the public bcs carries the hash too; require it to equal what we recomputed,
     // then hash the whole thing — so the leaf is bound to OUR preimage
-    assert_eq32(&inner, &slice32(&leaf_pre, DOM_LEN + TC_HASH_OFF));
-    let tc_leaf = Sha256::digest(&leaf_pre);
+    assert_eq32(&inner, &slice32(&leaf_pre, DOM_LEN + tlen - 32));
+    let tc_leaf = Sha256::digest(&leaf_pre[..DOM_LEN + tlen]);
     assert_eq32(&merkle_up(&tc_leaf, tc_path, tc_dirs), &root);
     if tag == "A" { end_cycle_tracking("commit_leaf_A"); } else { end_cycle_tracking("commit_leaf_B"); }
 
@@ -224,9 +243,9 @@ fn one(
 
     // 4. parse digits
     if tag == "A" { start_cycle_tracking("parse_A"); } else { start_cycle_tracking("parse_B"); }
-    let mut am = [0u64; N]; let mut ni = [0u64; N]; let mut da = [0u64; N];
+    let mut am = [0u64; N_MAX]; let mut ni = [0u64; N_MAX]; let mut da = [0u64; N_MAX];
     let mut k = 0usize;
-    while k < N {
+    while k < stays {
         let o = k * STAY_BYTES;
         am[k] = digits(&pre[o..o + 8]);
         ni[k] = digits(&pre[o + 8..o + 10]);
