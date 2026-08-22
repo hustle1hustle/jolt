@@ -84,6 +84,8 @@ fn jmpr_elite_tlsn_real(
     dom_ext: [u8; DOM_LEN],          // blake3("Extension")[..16]
     expected_ext_a: [u8; EXT_MAX],   // bcs(Extension{rep.host, www.booking.com}) — the partner pins this
     expected_ext_b: [u8; EXT_MAX],
+    expected_len_a: u64,             // pinned WITH the bytes — never taken from the prover
+    expected_len_b: u64,
     holder_secret: jolt::TrustedAdvice<[u8; 32]>,
     subject_root: jolt::TrustedAdvice<[u8; 32]>,
     partner_id: [u8; 32],
@@ -105,12 +107,12 @@ fn jmpr_elite_tlsn_real(
     let (am_a, ni_a, da_a, z_a) = one(
         "A", &hdr_a, &*r_a.deref(), &*s_a.deref(), &q,
         &tc_bcs_a, &tc_path_a, &tc_dirs_a, &ext_bcs_a, ext_len_a as usize, &ext_path_a, &ext_dirs_a,
-        bytes_a.deref(), blind_a.deref(), &dom_tc, &dom_ext, &expected_ext_a,
+        bytes_a.deref(), blind_a.deref(), &dom_tc, &dom_ext, &expected_ext_a, expected_len_a as usize,
     );
     let (am_b, ni_b, da_b, z_b) = one(
         "B", &hdr_b, &*r_b.deref(), &*s_b.deref(), &q,
         &tc_bcs_b, &tc_path_b, &tc_dirs_b, &ext_bcs_b, ext_len_b as usize, &ext_path_b, &ext_dirs_b,
-        bytes_b.deref(), blind_b.deref(), &dom_tc, &dom_ext, &expected_ext_b,
+        bytes_b.deref(), blind_b.deref(), &dom_tc, &dom_ext, &expected_ext_b, expected_len_b as usize,
     );
 
     if BATCH {
@@ -162,7 +164,7 @@ fn one(
     tc_bcs: &[[u8; 32]; TC_ROWS], tc_path: &[[u8; 32]; DEPTH], tc_dirs: &[u8; DEPTH],
     ext_bcs: &[u8; EXT_MAX], ext_len: usize, ext_path: &[[u8; 32]; DEPTH], ext_dirs: &[u8; DEPTH],
     bytes_rows: &[[u8; 32]; DATA_ROWS], blinder: &[u8; 16],
-    dom_tc: &[u8; DOM_LEN], dom_ext: &[u8; DOM_LEN], expected_ext: &[u8; EXT_MAX],
+    dom_tc: &[u8; DOM_LEN], dom_ext: &[u8; DOM_LEN], expected_ext: &[u8; EXT_MAX], expected_len: usize,
 ) -> ([u64; N], [u64; N], [u64; N], [u64; 4]) {
     // 1. notary signed the 54-byte header — here only the digest; the signature
     //    check is either done per-presentation (BATCH=false) or folded by the caller.
@@ -202,11 +204,15 @@ fn one(
     assert_eq32(&merkle_up(&tc_leaf, tc_path, tc_dirs), &root);
     if tag == "A" { end_cycle_tracking("commit_leaf_A"); } else { end_cycle_tracking("commit_leaf_B"); }
 
-    // 3. host leaf: the notary-added extension equals the partner's expected bytes
+    // 3. host leaf: the notary-added extension equals the partner's expected bytes.
+    //    The comparison length is the PARTNER's (expected_len), never the prover's
+    //    ext_len: a prover-chosen length of 0 would skip the compare. ext_len is
+    //    still needed to hash the right number of bytes — and it must agree.
     if tag == "A" { start_cycle_tracking("host_leaf_A"); } else { start_cycle_tracking("host_leaf_B"); }
+    if ext_len != expected_len { panic!("host mismatch"); }
     i = 0;
     while i < EXT_MAX {
-        if i < ext_len && ext_bcs[i] != expected_ext[i] { panic!("host mismatch"); }
+        if i < expected_len && ext_bcs[i] != expected_ext[i] { panic!("host mismatch"); }
         i += 1;
     }
     let mut ext_pre = [0u8; DOM_LEN + EXT_MAX];

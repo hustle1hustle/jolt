@@ -84,8 +84,10 @@ fn main() {
     assert_eq!(a.dom_tc, b.dom_tc); assert_eq!(a.dom_ext, b.dom_ext);
     // TAMPER=host: tell the guest to expect airbnb where the attestation says booking
     let tamper = std::env::var("TAMPER").unwrap_or_default();
-    let expected_a = if tamper == "host" { b.ext_bcs } else { a.ext_bcs };
+    let expected_a = if tamper == "host" || tamper == "extlen" { b.ext_bcs } else { a.ext_bcs };
+    let ext_len_a = if tamper == "extlen" { 0u64 } else { a.ext_len };
     let expected_b = b.ext_bcs;
+    let (expected_len_a, expected_len_b) = (if tamper == "host" || tamper == "extlen" { b.ext_len } else { a.ext_len }, b.ext_len);
     let mut bytes_a = a.bytes;
     if tamper == "byte" { bytes_a[0][0] = b'9'; }
     // TAMPER=ry: advise -R_b (same x, negated y: still on-curve, x == r) — the
@@ -122,18 +124,18 @@ fn main() {
 
     let t = Instant::now();
     let (out, proof, io) = prove(
-        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, ta!(bytes_a), ta!(a.blinder), ta!(a.ry),
+        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs, ta!(bytes_a), ta!(a.blinder), ta!(a.ry),
         b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, ta!(b.bytes), ta!(b.blinder), ta!(ry_b),
-        a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, ta!(holder_secret), ta!(subject_root), partner_id,
+        a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, ta!(holder_secret), ta!(subject_root), partner_id,
         ws, we, 2_000_000, 15_000, 15, tac, hint);
     println!("prove: {:.2} s  panicked={}", t.elapsed().as_secs_f64(), io.panic);
     let pb = bincode::serde::encode_to_vec(&proof, bincode_config()).unwrap();
     println!("proof: {} B", pb.len());
     let t = Instant::now();
     let ok = verify(
-        a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs,
+        a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs,
         b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs,
-        a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, partner_id, ws, we, 2_000_000, 15_000, 15,
+        a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, partner_id, ws, we, 2_000_000, 15_000, 15,
         out, io.panic, vtac, proof);
     println!("verify: {:.3} s  valid={ok}", t.elapsed().as_secs_f64());
 }
