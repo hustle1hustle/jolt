@@ -1,0 +1,11 @@
+# Keep the Fly/Docker build context small: only sources reach the builder.
+# Without this `COPY . .` shipped target/ (GBs of build artifacts) and .git.
+target/
+**/target/
+.git/
+.github/
+*.log
+/tmp/
+# guest build outputs are re-created by the build; the vendored ELF under
+# examples/rep-verify-svc/assets/ is NOT matched by these patterns and stays.
+jolt-guest-targets/
