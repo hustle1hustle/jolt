@@ -393,7 +393,7 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
         b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays, ta!(b.bytes), ta!(b.blinder), ta!(b.ry),
         v.q, v.dom_tc, v.dom_ext, v.expected_ext_a, v.expected_ext_b, v.expected_len_a, v.expected_len_b,
         ta!(v.holder_secret), ta!(v.subject_root), v.partner_id,
-        v.window_start_day, v.window_end_day, v.min_total, v.nightly_bar, v.min_nights,
+        v.window_start_day, v.window_end_day, v.min_total, v.premium_min,
         tac, hint);
     let prove_ms = t0.elapsed().as_millis() as u64;
     stop.store(true, std::sync::atomic::Ordering::Relaxed); let _ = sampler.join();
@@ -430,7 +430,7 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
                 subject_pairwise: out, partner_id: v.partner_id,
                 a: src_to_source(&v.a, v.expected_len_a), b: src_to_source(&v.b, v.expected_len_b),
                 notary_q: v.q, window_start_day: v.window_start_day, window_end_day: v.window_end_day,
-                min_total_cents: v.min_total, nightly_bar_cents: v.nightly_bar, min_nights: v.min_nights,
+                min_total_cents: v.min_total, premium_min_cents: v.premium_min,
             },
             q: v.q,
             envelope: rep_bundle::Envelope { signer_pubkey_x: px, signer_pubkey_y: py, issued_at, nonce },
@@ -445,7 +445,7 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
         a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays,
         b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
         v.q, v.dom_tc, v.dom_ext, v.expected_ext_a, v.expected_ext_b, v.expected_len_a, v.expected_len_b, v.partner_id,
-        v.window_start_day, v.window_end_day, v.min_total, v.nightly_bar, v.min_nights,
+        v.window_start_day, v.window_end_day, v.min_total, v.premium_min,
         out, io.panic, vtac, proof);
     let verify_ms = t1.elapsed().as_millis() as u64;
     // A proof of a PANICKED run also "verifies" — it faithfully proves the guest

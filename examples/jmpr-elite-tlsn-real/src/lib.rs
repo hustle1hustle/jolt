@@ -26,8 +26,7 @@ use serde::Serialize;
 #[derive(Clone, Debug)]
 pub struct Policy {
     pub min_total_cents: u64,
-    pub nightly_bar_cents: u64,
-    pub min_nights: u64,
+    pub premium_min_cents: u64,
     pub partner_id: [u8; 32],
     pub max_window_days: u64,
     /// Expected TLS host per source, exactly as the notary attested it.
@@ -37,13 +36,13 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// The agreed JMPR-Elite v2 policy: annual (≤400-day) Booking + Airbnb travel,
-    /// ELITE if total ≥ $20,000 OR ≥ 15 nights at > $150/night.
+    /// The agreed JMPR cohort policy (contract clause 3.1a, pure-travel path =
+    /// 2 of 3 signals): annual (≤400-day) Booking + Airbnb travel spend in the
+    /// low five figures AND at least one premium booking of US$2,000+.
     pub fn jmpr_elite_v2() -> Self {
         Policy {
-            min_total_cents: 2_000_000,
-            nightly_bar_cents: 15_000,
-            min_nights: 15,
+            min_total_cents: 1_500_000,   // signal (ii): low five figures
+            premium_min_cents: 200_000,   // signal (iii): a booking ≥ $2,000
             partner_id: [0x4au8; 32],
             max_window_days: 400,
             host_a: "www.booking.com".into(),
@@ -181,7 +180,7 @@ pub fn verify_jmpr_elite_v2(
 
     let PublicInputs::JmprEliteV2 {
         subject_pairwise, partner_id, a, b: bb, notary_q,
-        window_start_day, window_end_day, min_total_cents, nightly_bar_cents, min_nights,
+        window_start_day, window_end_day, min_total_cents, premium_min_cents,
     } = b.inputs.clone()
     else {
         return Err(format!("wrong predicate: bundle carries {}, this verifier checks jmpr-elite/v2", b.program.predicate));
@@ -213,10 +212,9 @@ pub fn verify_jmpr_elite_v2(
     snap[4..].copy_from_slice(&be_to_limbs(&b.envelope.signer_pubkey_y));
     add!("envelope key snapshot equals notary_q", snap == notary_q, String::new());
 
-    // 3. thresholds
+    // 3. thresholds — signal (ii) annual spend, signal (iii) a premium booking
     add!("min_total", min_total_cents == policy.min_total_cents, format!("${:.0}", min_total_cents as f64 / 100.0));
-    add!("nightly_bar", nightly_bar_cents == policy.nightly_bar_cents, format!("${:.0}", nightly_bar_cents as f64 / 100.0));
-    add!("min_nights", min_nights == policy.min_nights, format!("{min_nights}"));
+    add!("premium_min", premium_min_cents == policy.premium_min_cents, format!("${:.0}", premium_min_cents as f64 / 100.0));
 
     // 4. window: bounded AND ends no later than today
     add!("window <= max days", window_end_day > window_start_day && window_end_day - window_start_day <= policy.max_window_days,
@@ -281,7 +279,7 @@ pub fn verify_jmpr_elite_v2(
         a.header_rows, tca, tpa, tda, a.ext_bcs, a.ext_len, epa, eda, a.stays,
         bb.header_rows, tcb, tpb, tdb, bb.ext_bcs, bb.ext_len, epb, edb, bb.stays,
         notary_q, dom_tc, dom_ext, exp_a, exp_b, len_a, len_b, policy.partner_id,
-        window_start_day, window_end_day, policy.min_total_cents, policy.nightly_bar_cents, policy.min_nights,
+        window_start_day, window_end_day, policy.min_total_cents, policy.premium_min_cents,
         subject_pairwise, b.panicked, ta_commitment, proof,
     );
     let verify_ms = t0.elapsed().as_millis() as u64;

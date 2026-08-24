@@ -115,8 +115,7 @@ fn jmpr_elite_tlsn_real(
     window_start_day: u64,
     window_end_day: u64,
     min_total: u64,
-    nightly_bar: u64,
-    min_nights: u64,
+    premium_min: u64,
 ) -> [u8; 32] {
     start_cycle_tracking("subject_binding");
     let hs = *holder_secret.deref();
@@ -127,13 +126,13 @@ fn jmpr_elite_tlsn_real(
     assert_eq32(&Sha256::digest(&m), &root);
     end_cycle_tracking("subject_binding");
 
-    let (am_a, ni_a, da_a, z_a) = one(
+    let (am_a, _ni_a, da_a, z_a) = one(
         "A", &hdr_a, &*r_a.deref(), &*s_a.deref(), &q,
         &tc_bcs_a, &tc_path_a, &tc_dirs_a, &ext_bcs_a, ext_len_a as usize, &ext_path_a, &ext_dirs_a,
         bytes_a.deref(), blind_a.deref(), &dom_tc, &dom_ext, &expected_ext_a, expected_len_a as usize,
         stays_a as usize,
     );
-    let (am_b, ni_b, da_b, z_b) = one(
+    let (am_b, _ni_b, da_b, z_b) = one(
         "B", &hdr_b, &*r_b.deref(), &*s_b.deref(), &q,
         &tc_bcs_b, &tc_path_b, &tc_dirs_b, &ext_bcs_b, ext_len_b as usize, &ext_path_b, &ext_dirs_b,
         bytes_b.deref(), blind_b.deref(), &dom_tc, &dom_ext, &expected_ext_b, expected_len_b as usize,
@@ -154,21 +153,26 @@ fn jmpr_elite_tlsn_real(
     }
 
     start_cycle_tracking("predicate_with_window");
+    // Contract JMPR cohort (clause 3.1a), pure-travel path = 2 of 3 signals:
+    //   (ii) annual travel spend in the low five figures  → total >= min_total, and
+    //   (iii) at least one premium booking of US$2,000+   → some stay >= premium_min.
+    // Both measured over the same in-circuit window. Nights stay committed (bound
+    // under the notary signature) but are not a gate in this path.
     let mut total: u64 = 0;
-    let mut qualifying: u64 = 0;
+    let mut has_premium: bool = false;
     let mut k = 0usize;
     while k < N_MAX {
         if da_a[k] >= window_start_day && da_a[k] < window_end_day {
             total = total.wrapping_add(am_a[k]);
-            if ni_a[k] > 0 && am_a[k] / ni_a[k] > nightly_bar { qualifying = qualifying.wrapping_add(ni_a[k]); }
+            if am_a[k] >= premium_min { has_premium = true; }
         }
         if da_b[k] >= window_start_day && da_b[k] < window_end_day {
             total = total.wrapping_add(am_b[k]);
-            if ni_b[k] > 0 && am_b[k] / ni_b[k] > nightly_bar { qualifying = qualifying.wrapping_add(ni_b[k]); }
+            if am_b[k] >= premium_min { has_premium = true; }
         }
         k += 1;
     }
-    let ok = total >= min_total || qualifying >= min_nights;
+    let ok = total >= min_total && has_premium;
     end_cycle_tracking("predicate_with_window");
     assert!(ok);
 
@@ -342,6 +346,6 @@ pub mod inputs {
         pub expected_len_a: u64, pub expected_len_b: u64,
         pub holder_secret: [u8; 32], pub subject_root: [u8; 32], pub partner_id: [u8; 32],
         pub window_start_day: u64, pub window_end_day: u64,
-        pub min_total: u64, pub nightly_bar: u64, pub min_nights: u64,
+        pub min_total: u64, pub premium_min: u64,
     }
 }

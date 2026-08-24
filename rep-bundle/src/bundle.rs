@@ -183,8 +183,7 @@ pub enum PublicInputs {
         window_start_day: u64,
         window_end_day: u64,
         min_total_cents: u64,
-        nightly_bar_cents: u64,
-        min_nights: u64,
+        premium_min_cents: u64,
     },
     /// `jmpr-elite/v1` — one signature over booking ‖ airbnb; pairwise subject.
     JmprElite {
@@ -272,9 +271,9 @@ impl ProofBundle {
                 "top-{} stays average > ${:.2}/night AND >= {} stays of >= {} nights",
                 top_k, *top_k_sum_min as f64 / (*top_k).max(1) as f64 / 100.0, min_long_stays, min_nights,
             ),
-            PublicInputs::JmprEliteV2 { min_total_cents, nightly_bar_cents, min_nights, window_start_day, window_end_day, a, b, .. } => format!(
-                "[v2 · notary-anchored · {}+{} stays] spend in days [{}, {}) >= ${:.0} OR >= {} nights at > ${:.0}/night",
-                a.stays, b.stays, window_start_day, window_end_day, *min_total_cents as f64 / 100.0, min_nights, *nightly_bar_cents as f64 / 100.0,
+            PublicInputs::JmprEliteV2 { min_total_cents, premium_min_cents, window_start_day, window_end_day, a, b, .. } => format!(
+                "[notary-anchored · {}+{} stays] annual spend in days [{}, {}) >= ${:.0} AND a booking >= ${:.0}",
+                a.stays, b.stays, window_start_day, window_end_day, *min_total_cents as f64 / 100.0, *premium_min_cents as f64 / 100.0,
             ),
             PublicInputs::JmprElite { min_total_cents, nightly_bar_cents, min_nights, window_start, window_end, .. } => format!(
                 "spend in [{}, {}) >= ${:.0} OR >= {} nights at > ${:.0}/night",

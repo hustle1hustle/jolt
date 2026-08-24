@@ -136,7 +136,7 @@ fn main() {
             q: a.q, dom_tc: a.dom_tc, dom_ext: a.dom_ext,
             expected_ext_a: expected_a, expected_ext_b: expected_b, expected_len_a, expected_len_b,
             holder_secret, subject_root, partner_id,
-            window_start_day: ws, window_end_day: we, min_total: 2_000_000, nightly_bar: 15_000, min_nights: 15,
+            window_start_day: ws, window_end_day: we, min_total: 1_500_000, premium_min: 200_000,
         };
         std::fs::write(&ip, bincode::serde::encode_to_vec(&v, bincode_config()).unwrap()).unwrap();
         println!("INPUTS -> {ip}"); return;
@@ -161,7 +161,7 @@ fn main() {
         a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs, stays_a, ta!(bytes_a), ta!(a.blinder), ta!(a.ry),
         b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays, ta!(b.bytes), ta!(b.blinder), ta!(ry_b),
         a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, ta!(holder_secret), ta!(subject_root), partner_id,
-        ws, we, 2_000_000, 15_000, 15, tac, hint);
+        ws, we, 1_500_000, 200_000, tac, hint);
     println!("prove: {:.2} s  panicked={}", t.elapsed().as_secs_f64(), io.panic);
     let pb = bincode::serde::encode_to_vec(&proof, bincode_config()).unwrap();
     println!("proof: {} B", pb.len());
@@ -190,7 +190,7 @@ fn main() {
                 subject_pairwise: out, partner_id,
                 a: to_source(&a, expected_len_a), b: to_source(&b, expected_len_b),
                 notary_q: a.q, window_start_day: ws, window_end_day: we,
-                min_total_cents: 2_000_000, nightly_bar_cents: 15_000, min_nights: 15,
+                min_total_cents: 1_500_000, premium_min_cents: 200_000,
             },
             q: a.q,
             envelope: Envelope { signer_pubkey_x: px, signer_pubkey_y: py,
@@ -206,7 +206,7 @@ fn main() {
     let ok = verify(
         a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, ext_len_a, a.ext_path, a.ext_dirs, stays_a,
         b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
-        a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, partner_id, ws, we, 2_000_000, 15_000, 15,
+        a.q, a.dom_tc, a.dom_ext, expected_a, expected_b, expected_len_a, expected_len_b, partner_id, ws, we, 1_500_000, 200_000,
         out, io.panic, vtac_for_verify, proof);
     // A panicked run also "verifies" (it faithfully proves the guest trapped);
     // the verdict must require !io.panic, exactly as partner_verify_v2 does.
