@@ -1,0 +1,26 @@
+# Fly.io: rep-audit — batch re-verification of the proof-bundle corpus (off the
+# grant path; holds NO grant credentials). Build context = rep-jolt-work/.
+#   fly deploy -c fly.rep-audit.toml
+# Secrets (fly secrets set … -a rep-audit): TRUSTED_NOTARY, BUNDLE_TOKEN
+app = "rep-audit"
+primary_region = "fra"
+
+[build]
+  dockerfile = "examples/rep-verify-svc/Dockerfile"
+
+[env]
+  RUST_LOG = "info"
+  SERVICE = "rep-audit"
+  BUNDLE_STORE_URL = "https://rep-bundles.fly.dev"
+  AUDIT_INTERVAL_SECS = "300"
+  VERDICT_LOG = "/data/verdicts.jsonl"
+
+# audit log survives redeploys
+[[mounts]]
+  source = "audit_data"
+  destination = "/data"
+
+# no http_service: a worker, not a server. One always-on machine.
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"

@@ -1,0 +1,33 @@
+[package]
+name = "rep-verify-svc"
+version = "0.1.0"
+edition = "2021"
+description = "REP verify services over the jmpr-elite core: rep-audit (batch re-verify of the bundle corpus) and rep-grant (inline verify + partner grant)"
+
+# Two roles of the same verify core, two binaries, one build (jolt-sdk links once).
+[[bin]]
+name = "rep-audit"
+path = "src/bin/audit.rs"
+
+[[bin]]
+name = "rep-grant"
+path = "src/bin/grant.rs"
+
+[dependencies]
+verify_core = { package = "jmpr-elite-tlsn-real", path = "../jmpr-elite-tlsn-real" }
+rep-bundle = { path = "../../rep-bundle" }
+# same side-effect links the core needs: inline expanders register via `inventory`
+jolt-inlines-secp256k1 = { workspace = true, features = ["host"] }
+jolt-inlines-sha2 = { workspace = true, features = ["host"] }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
+hex.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "sync"] }
+axum = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+[package.metadata.cargo-machete]
+ignored = ["jolt-inlines-secp256k1", "jolt-inlines-sha2"]

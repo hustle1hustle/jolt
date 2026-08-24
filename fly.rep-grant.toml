@@ -1,0 +1,41 @@
+# Fly.io: rep-grant — grant issuer ON the grant path: inline verify (~0.3 s) then
+# partner grant. Build context = rep-jolt-work/.
+#   fly deploy -c fly.rep-grant.toml
+# Secrets (fly secrets set … -a rep-grant): TRUSTED_NOTARY, BUNDLE_TOKEN,
+#   GRANT_API_TOKEN (caller auth), and once agreed with QT: PARTNER_GRANT_URL, PARTNER_GRANT_TOKEN
+app = "rep-grant"
+primary_region = "fra"
+
+[build]
+  dockerfile = "examples/rep-verify-svc/Dockerfile"
+
+[env]
+  RUST_LOG = "info"
+  SERVICE = "rep-grant"
+  BUNDLE_STORE_URL = "https://rep-bundles.fly.dev"
+  VERDICT_LOG = "/data/verdicts.jsonl"
+
+# grant log = replay registry; must survive redeploys
+[[mounts]]
+  source = "grant_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1   # on the grant path: stay warm, no cold-start on a member's tap
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"
+
+[checks]
+  [checks.health]
+    type = "http"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "60s"
+    method = "get"
+    path = "/health"

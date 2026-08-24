@@ -69,6 +69,7 @@ members = [
   "examples/fibonacci/guest",
   "examples/secp256k1-ecdsa-verify",
   "examples/secp256k1-ecdsa-verify/guest",
+  "examples/rep-verify-svc",
   "examples/booking-spend",
   "examples/booking-spend/guest",
   "examples/booking-spend-zk",
