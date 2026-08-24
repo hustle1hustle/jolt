@@ -340,6 +340,19 @@ use guest_v2::{
 /// input blob produced by the jmpr-elite-tlsn-real host (INPUTS_OUT). This is
 /// the P4.1 phone measurement: real tlsn attestation bytes, 2^20 bucket, on the
 /// device. Returns the same JoltProof timing record as hotel_tier.
+/// Build an `AttestedSource` from a flat `Src` input row, mirroring the host's
+/// `to_source` so the on-device bundle matches the desktop issuer's layout.
+/// NOT a uniffi export — a plain helper (it takes/returns non-FFI types).
+fn src_to_source(s: &guest_v2::inputs::Src, ext_len: u64) -> rep_bundle::AttestedSource {
+    let mut uid = [0u8; 16];
+    uid.copy_from_slice(&s.hdr[0][..16]);
+    rep_bundle::AttestedSource {
+        uid, header_rows: s.hdr, sig_r: s.r, sig_s: s.s, stays: s.stays,
+        tc_bcs_rows: s.tc_bcs.to_vec(), tc_path: s.tc_path.to_vec(), tc_dirs: s.tc_dirs.to_vec(),
+        ext_bcs: s.ext_bcs, ext_len, ext_path: s.ext_path.to_vec(), ext_dirs: s.ext_dirs.to_vec(),
+    }
+}
+
 #[uniffi::export]
 pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
     use guest_v2::inputs::V2Inputs;
@@ -387,6 +400,45 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
     let peak_rss_bytes = peak.load(std::sync::atomic::Ordering::Relaxed);
     let cycles = proof.trace_length as u64;
 
+    // Assemble the partner-facing v2 bundle (ProofBundle / JmprEliteV2) BEFORE
+    // verify() consumes `proof` and `vtac`. Same shape as the desktop issuer
+    // (issued_at / nonce / proof bytes differ per run), so `partner-verify-v2`
+    // accepts it and the app can upload it to the blob store.
+    let cfg = rep_bundle::bincode_config();
+    let proof_bytes = bincode::serde::encode_to_vec(&proof, cfg).unwrap_or_default();
+    let ta_commitment_bytes = bincode::serde::encode_to_vec(&vtac, cfg).unwrap_or_default();
+    let program_desc = rep_bundle::ProgramDescriptor {
+        elf_sha256: rep_bundle::sha256(&elf),
+        max_input_size: 4096, max_trusted_advice_size: 4096, max_untrusted_advice_size: 0,
+        max_output_size: 4096, stack_size: 65536, heap_size: 262144, max_trace_length: 1048576,
+        toolchain: "rust-1.95".into(), predicate: "jmpr-elite/v2".into(),
+    };
+    let mut px = [0u8; 32];
+    let mut py = [0u8; 32];
+    for (i, limb) in v.q.iter().enumerate() {
+        let (arr, k) = if i < 4 { (&mut px, i) } else { (&mut py, i - 4) };
+        arr[(3 - k) * 8..(4 - k) * 8].copy_from_slice(&limb.to_be_bytes());
+    }
+    let issued_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&rep_bundle::sha256(&proof_bytes)[..16]);
+    let bundle = bincode::serde::encode_to_vec(
+        &rep_bundle::ProofBundle {
+            version: rep_bundle::BUNDLE_VERSION,
+            program: program_desc,
+            inputs: rep_bundle::PublicInputs::JmprEliteV2 {
+                subject_pairwise: out, partner_id: v.partner_id,
+                a: src_to_source(&v.a, v.expected_len_a), b: src_to_source(&v.b, v.expected_len_b),
+                notary_q: v.q, window_start_day: v.window_start_day, window_end_day: v.window_end_day,
+                min_total_cents: v.min_total, nightly_bar_cents: v.nightly_bar, min_nights: v.min_nights,
+            },
+            q: v.q,
+            envelope: rep_bundle::Envelope { signer_pubkey_x: px, signer_pubkey_y: py, issued_at, nonce },
+            panicked: io.panic, ta_commitment_bytes, proof_bytes,
+        },
+        cfg,
+    ).unwrap_or_default();
+
     let verify = build_verifier_jmpr_elite_tlsn_real(verifier_pp);
     let t1 = Instant::now();
     let verified = verify(
@@ -402,7 +454,7 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
     // as hotel_tier does and as partner_verify_v2 checks separately.
     let valid = verified && !io.panic;
 
-    JoltProof { valid, cycles, prove_ms, verify_ms, peak_rss_bytes, rss_before_bytes, bundle: Vec::new() }
+    JoltProof { valid, cycles, prove_ms, verify_ms, peak_rss_bytes, rss_before_bytes, bundle }
 }
 
 #[cfg(test)]
@@ -435,8 +487,10 @@ mod v2_selftest {
         let elf = std::fs::read(elf_p).unwrap();
         let inputs = std::fs::read(&in_p).unwrap();
         let r = jmpr_tlsn_selftest(elf, inputs);
-        eprintln!("v2 selftest: valid={} cycles={} prove_ms={} verify_ms={} peak_rss={} MiB",
-            r.valid, r.cycles, r.prove_ms, r.verify_ms, r.peak_rss_bytes / 1048576);
+        eprintln!("v2 selftest: valid={} cycles={} prove_ms={} verify_ms={} peak_rss={} MiB bundle={} B",
+            r.valid, r.cycles, r.prove_ms, r.verify_ms, r.peak_rss_bytes / 1048576, r.bundle.len());
         assert!(r.valid, "v2 proof must verify");
+        assert!(!r.bundle.is_empty(), "FFI must emit a partner-facing bundle");
+        if let Ok(p) = std::env::var("V2_BUNDLE_OUT") { std::fs::write(&p, &r.bundle).unwrap(); }
     }
 }
