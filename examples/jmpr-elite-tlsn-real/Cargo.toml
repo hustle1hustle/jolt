@@ -38,3 +38,7 @@ rep-bundle = { path = "../../rep-bundle" }
 
 [package.metadata.cargo-machete]
 ignored = ["jolt-inlines-secp256k1", "jolt-inlines-sha2"]
+
+[[bin]]
+name = "bundle-dump"
+path = "src/bin/bundle_dump.rs"
