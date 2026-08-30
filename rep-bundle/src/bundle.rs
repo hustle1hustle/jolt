@@ -185,6 +185,26 @@ pub enum PublicInputs {
         min_total_cents: u64,
         premium_min_cents: u64,
     },
+    /// `jmpr-elite/v3` — same anchoring as v2, over the providers' REAL response
+    /// bytes (rep/REP_JMPR_REAL_LAYOUT_SPEC.md): a profile per source and a
+    /// policy-pinned FX table are public inputs.
+    JmprEliteV3 {
+        subject_pairwise: [u8; 32],
+        partner_id: [u8; 32],
+        a: AttestedSource,
+        b: AttestedSource,
+        /// 1 = Booking MyTrips window, 2 = Airbnb payment-history node.
+        profile_a: u64,
+        profile_b: u64,
+        notary_q: [u64; 8],
+        window_start_day: u64,
+        window_end_day: u64,
+        min_total_cents: u64,
+        premium_min_cents: u64,
+        /// `usd_cents = cents · micro / 1_000_000`; 3 ASCII letters ‖ 0 per row.
+        fx_codes: [[u8; 4]; 8],
+        fx_micro: [u64; 8],
+    },
     /// `jmpr-elite/v1` — one signature over booking ‖ airbnb; pairwise subject.
     JmprElite {
         /// SHA256(0x02 ‖ holder_secret ‖ partner_id): the guest's output, and
@@ -274,6 +294,13 @@ impl ProofBundle {
             PublicInputs::JmprEliteV2 { min_total_cents, premium_min_cents, window_start_day, window_end_day, a, b, .. } => format!(
                 "[notary-anchored · {}+{} stays] annual spend in days [{}, {}) >= ${:.0} AND a booking >= ${:.0}",
                 a.stays, b.stays, window_start_day, window_end_day, *min_total_cents as f64 / 100.0, *premium_min_cents as f64 / 100.0,
+            ),
+            PublicInputs::JmprEliteV3 { min_total_cents, premium_min_cents, window_start_day, window_end_day, a, b, fx_codes, fx_micro, .. } => format!(
+                "[notary-anchored · real layout · {}+{} records · fx {}] annual spend in days [{}, {}) >= ${:.0} AND a booking >= ${:.0}",
+                a.stays, b.stays,
+                fx_codes.iter().zip(fx_micro).filter(|(c, m)| c[0] != 0 && **m != 0)
+                    .map(|(c, m)| format!("{}={:.4}", String::from_utf8_lossy(&c[..3]), *m as f64 / 1e6)).collect::<Vec<_>>().join(","),
+                window_start_day, window_end_day, *min_total_cents as f64 / 100.0, *premium_min_cents as f64 / 100.0,
             ),
             PublicInputs::JmprElite { min_total_cents, nightly_bar_cents, min_nights, window_start, window_end, .. } => format!(
                 "spend in [{}, {}) >= ${:.0} OR >= {} nights at > ${:.0}/night",

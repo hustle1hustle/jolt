@@ -1,6 +1,6 @@
-//! PARTNER-SIDE verifier CLI for `jmpr-elite/v2` — the notary-anchored gate.
+//! PARTNER-SIDE verifier CLI for `jmpr-elite/v3` — the notary-anchored gate.
 //!
-//! A thin wrapper over the reusable `verify_jmpr_elite_v2()` SDK function. All
+//! A thin wrapper over the reusable `verify_jmpr_elite()` SDK function. All
 //! the trust logic lives in the library (`src/lib.rs`); this binary only wires
 //! config, the replay registry, and output format, so a partner can either link
 //! the library or run this static binary out-of-process.
@@ -14,7 +14,7 @@
 //! prints a single JSON object (the Verdict) to stdout. Exit codes:
 //!   0 = ELITE GRANTED, 1 = ELITE DENIED, 2 = malformed input / wrong predicate.
 
-use jmpr_elite_tlsn_real::{notary_from_hex, verify_jmpr_elite_v2, Policy};
+use jmpr_elite_tlsn_real::{notary_from_hex, verify_jmpr_elite, Policy};
 use std::io::{Read, Write};
 
 /// Default location of the audited guest ELF (in-tree build). Override with
@@ -62,10 +62,10 @@ fn main() {
         .map(|s| s.split(',').filter_map(notary_from_hex).collect())
         .unwrap_or_default();
 
-    let policy = Policy::jmpr_elite_v2();
+    let policy = Policy::jmpr_elite();
     let mut replay = Replay::open();
 
-    let verdict = match verify_jmpr_elite_v2(&bundle, &elf, &policy, &trusted, now_day, |uid| replay.fresh(uid)) {
+    let verdict = match verify_jmpr_elite(&bundle, &elf, &policy, &trusted, now_day, |uid| replay.fresh(uid)) {
         Ok(v) => v,
         Err(e) => fail(e, 2),
     };
@@ -89,7 +89,7 @@ fn main() {
 fn uids_from(bundle: &[u8]) -> ([u8; 16], [u8; 16]) {
     use rep_bundle::{ProofBundle, PublicInputs};
     let b = ProofBundle::decode(bundle).expect("already decoded once");
-    let PublicInputs::JmprEliteV2 { a, b: bb, .. } = b.inputs else { unreachable!() };
+    let PublicInputs::JmprEliteV3 { a, b: bb, .. } = b.inputs else { unreachable!() };
     (a.uid, bb.uid)
 }
 

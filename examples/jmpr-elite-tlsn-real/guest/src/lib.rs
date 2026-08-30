@@ -1,25 +1,27 @@
 #![cfg_attr(feature = "guest", no_std)]
-//! The JMPR Elite gate over REAL tlsn attestation bytes (rev a49dd637).
+//! The JMPR Elite gate over REAL tlsn attestation bytes (rev a49dd637) — v3,
+//! real-response layout (rep/REP_JMPR_REAL_LAYOUT_SPEC.md).
 //!
-//! Unlike `jmpr-elite-tlsn`, nothing here is a model. The host feeds bytes that
-//! the actual `tlsn-attestation` crate produced — header BCS, the leaf preimages
-//! with their domain separators, Merkle paths with rs_merkle's odd-node
-//! promotion — and the guest reproduces the library's hashing exactly:
+//! Nothing here is a model. The host feeds bytes that the actual
+//! `tlsn-attestation` crate produced — header BCS, the leaf preimages with their
+//! domain separators, Merkle paths with rs_merkle's odd-node promotion — and the
+//! guest reproduces the library's hashing exactly:
 //!
 //!   header   : ECDSA over the raw 54-byte BCS of Header (no domain prefix)
 //!   leaf     : SHA256( blake3("TypeName")[..16] ‖ bcs(field) )
 //!   node     : SHA256( left ‖ right ), odd node promoted unhashed
 //!   commit   : SHA256( concat(ranges) ‖ blinder[16] ) — this hash sits INSIDE the
 //!              bcs of TranscriptCommitment::Hash(PlaintextHash{..}), so the guest
-//!              rebuilds that 517-byte bcs around it
+//!              rebuilds that bcs around it
 //!   host     : a notary-added `rep.host` Extension leaf — the protocol has no
 //!              server_name leaf; the name is otherwise only provable via X.509
 //!
-//! Per presentation the guest proves: notary signed this root; the `rep.host`
-//! leaf under it names the expected host; the commitment leaf under it opens to
-//! bytes I know; those bytes are digits that parse to stays. Then the predicate
-//! with the window in-circuit.
-
+//! v3: the committed ranges are the PROVIDER'S OWN bytes — a Booking MyTrips
+//! reservation window, an Airbnb payment-history transaction — and the guest reads
+//! the RangeSet (byte positions) out of the public `tc_bcs`. Positions are under
+//! the notary's signature, so structural facts of a response ("this transaction's
+//! timestamp is 600–1450 bytes after its amount") become in-circuit constraints
+//! that bind the fields of ONE record to each other.
 use core::ops::Deref;
 use jolt::{end_cycle_tracking, start_cycle_tracking};
 use jolt_inlines_secp256k1::{ecdsa_verify, Secp256k1Fr, Secp256k1Point, UnwrapOrSpoilProof};
@@ -28,62 +30,76 @@ use jolt_inlines_sha2::Sha256;
 mod batch;
 
 /// BATCH = true: one folded verification for both signatures (prover advises R_i.y).
-/// BATCH = false: two independent ecdsa_verify calls (the measured baseline).
 pub const BATCH: bool = true;
 
-/// Upper bound on stays per presentation. The guest takes the ACTUAL count as a
-/// public input (`stays_a`, `stays_b` ≤ N_MAX) and hashes exactly that many
-/// bytes — one ELF for any account size. Padding a RangeSet is impossible (it
-/// indexes real transcript bytes), so variable length is the only honest shape.
+/// Upper bound on stays per presentation; the ACTUAL count is a public input.
 pub const N_MAX: usize = 10;
-/// Each field is committed together with its JSON KEY, so the leaf under the
-/// signed root binds not just the digits but that they are the value of
-/// `"amount"`, `"nights"`, `"checkout_day"`. Without this a prover could commit
-/// ranges over any favourable digit run in the genuine transcript (a hotelId, a
-/// timestamp) and relabel it as spend — the notary only attests byte ranges, not
-/// their JSON meaning. Per-stay committed bytes:
-///   "amount":NNNNNNNN  (9 key + 8 digits = 17)
-///   "nights":NN        (9 key + 2 digits = 11)
-///   "checkout_day":NNNNN (15 key + 5 digits = 20)
-pub const K_AMOUNT: &[u8] = b"\"amount\":";          // 9
-pub const K_NIGHTS: &[u8] = b"\"nights\":";          // 9
-pub const K_DAY: &[u8] = b"\"checkout_day\":";       // 15
-pub const AM_KEY: usize = 9;  pub const AM_DIG: usize = 8;
-pub const NI_KEY: usize = 9;  pub const NI_DIG: usize = 2;
-pub const DA_KEY: usize = 15; pub const DA_DIG: usize = 5;
-pub const STAY_BYTES: usize = AM_KEY + AM_DIG + NI_KEY + NI_DIG + DA_KEY + DA_DIG; // 48
-pub const DATA_MAX: usize = N_MAX * STAY_BYTES;          // 480
-pub const DATA_ROWS: usize = (DATA_MAX + 31) / 32;       // 15
-/// bcs(TranscriptCommitment::Hash(PlaintextHash)) = 3 + 16·ranges + 2 + 32, with
-/// ranges = 3·stays. At N_MAX: 517. The 32-byte hash is the LAST 32 bytes.
-pub const RANGES_PER_STAY: usize = 3;
-pub const TC_MAX: usize = 3 + 16 * RANGES_PER_STAY * N_MAX + 2 + 32;   // 517
+/// Committed bytes per source, upper bound. The prover picks the subset of
+/// records that fits (dropping records only lowers the total). Every proof pays
+/// for the DECLARED size (postcard input deserialization ≈ 37 cycles/byte), and
+/// ≈ 80 cycles per committed byte on top — measured 2026-08-30, see the spec §5.
+pub const DATA_MAX: usize = 2048;
+/// serde/postcard arrays stop at 32 elements, so the advice is 4 × 16 × 32 bytes.
+pub const DATA_BLK: usize = 4;
+pub const DATA_BLK_ROWS: usize = 16;
+pub type DataRows = [[[u8; 32]; DATA_BLK_ROWS]; DATA_BLK];
+/// bcs(TranscriptCommitment::Hash(PlaintextHash)) = 3 + 16·ranges + 2 + 32.
+pub const RANGES_MAX: usize = 3 * N_MAX;                  // 30
+pub const TC_MAX: usize = 3 + 16 * RANGES_MAX + 2 + 32;   // 517
 pub const TC_ROWS: usize = (TC_MAX + 31) / 32;            // 17
-#[inline(always)] pub const fn tc_len(stays: usize) -> usize { 3 + 16 * RANGES_PER_STAY * stays + 2 + 32 }
-#[inline(always)] pub const fn data_len(stays: usize) -> usize { stays * STAY_BYTES }
+#[inline(always)] pub const fn tc_len(ranges: usize) -> usize { 3 + 16 * ranges + 2 + 32 }
 /// bcs(Extension{id:"rep.host", value:host}) ≤ 1+8+1+HOST_MAX; padded to rows.
 pub const EXT_MAX: usize = 32;
-pub const DEPTH: usize = 3;                              // 6 leaves → 3 levels
+pub const DEPTH: usize = 3;                               // 6 leaves → 3 levels
 pub const DOM_LEN: usize = 16;
+
+// ── profiles (public input, must match the pinned rep.host) ──────────────────
+pub const PROFILE_BOOKING: u64 = 1;
+pub const PROFILE_AIRBNB: u64 = 2;
+#[inline(always)] pub const fn ranges_per_stay(profile: u64) -> usize {
+    if profile == PROFILE_BOOKING { 1 } else if profile == PROFILE_AIRBNB { 3 } else { 0 }
+}
+
+// Booking MyTrips: one window per AccommodationReservation, keys in any order.
+pub const BK_WINDOW_MAX: usize = 768;
+pub const K_START: &[u8] = b"\"startDateTime\":\"";
+pub const K_END: &[u8] = b"\"endDateTime\":\"";
+pub const K_PRICE: &[u8] = b"\"price\":{\"__typename\":\"Price\",";
+pub const K_AMOUNT: &[u8] = b"\"amount\":";
+pub const K_CURRENCY: &[u8] = b"\"currency\":\"";
+// Airbnb GuestPaymentHistory: three ranges per transaction node.
+pub const AB_R1_PREFIX: &[u8] = b"\"amount\":\"$";
+pub const AB_R1_SUFFIX: &[u8] = b"\",\"currency\":\"USD\"";
+pub const AB_R1_MAX: usize = 40;
+pub const AB_R2: &[u8] = b"\"transaction_status\":\"SUCCEEDED\"";       // 32
+pub const AB_R3_PREFIX: &[u8] = b"\"ts_process_after\":\"";              // 20 + 10 date
+pub const AB_R2_BAND: (u64, u64) = (300, 1750);
+pub const AB_R3_BAND: (u64, u64) = (600, 1450);
+pub const AB_NODE_MIN: u64 = 1900;
+
+/// FX table: `usd_cents = cents · micro / 1_000_000`; absent currency → 0.
+pub const FX_N: usize = 8;
+pub const FX_USD_MICRO: u64 = 1_000_000;
 
 const DOM_ROOT: u8 = 0x01;
 const DOM_PAIR: u8 = 0x02;
 
-#[jolt::provable(max_output_size = 4096, stack_size = 65536, heap_size = 262144, max_trace_length = 1048576)]
+#[jolt::provable(max_input_size = 8192, max_trusted_advice_size = 16384, max_output_size = 4096, stack_size = 65536, heap_size = 262144, max_trace_length = 1048576)]
 fn jmpr_elite_tlsn_real(
     // ── A ───────────────────────────────────────────────────────────────────
     hdr_a: [[u8; 32]; 2],            // 54 B bcs(Header) ‖ zero pad
     r_a: jolt::TrustedAdvice<[u64; 4]>,
     s_a: jolt::TrustedAdvice<[u64; 4]>,
-    tc_bcs_a: [[u8; 32]; TC_ROWS],   // public: bcs of the commitment, hash bytes INCLUDED (they are public in the attestation)
+    tc_bcs_a: [[u8; 32]; TC_ROWS],   // public: bcs of the commitment, RangeSet + hash included
     tc_path_a: [[u8; 32]; DEPTH],
     tc_dirs_a: [u8; DEPTH],          // 0 sib right, 1 sib left, 2 promoted
     ext_bcs_a: [u8; EXT_MAX],
     ext_len_a: u64,
     ext_path_a: [[u8; 32]; DEPTH],
     ext_dirs_a: [u8; DEPTH],
-    stays_a: u64,                    // public: how many stays are committed (≤ N_MAX)
-    bytes_a: jolt::TrustedAdvice<[[u8; 32]; DATA_ROWS]>,
+    stays_a: u64,                    // public: how many records are committed (≤ N_MAX)
+    profile_a: u64,                  // public: PROFILE_BOOKING / PROFILE_AIRBNB
+    bytes_a: jolt::TrustedAdvice<DataRows>,
     blind_a: jolt::TrustedAdvice<[u8; 16]>,
     ry_a: jolt::TrustedAdvice<[u64; 4]>,     // advised R_a.y for batch mode
     // ── B ───────────────────────────────────────────────────────────────────
@@ -98,7 +114,8 @@ fn jmpr_elite_tlsn_real(
     ext_path_b: [[u8; 32]; DEPTH],
     ext_dirs_b: [u8; DEPTH],
     stays_b: u64,
-    bytes_b: jolt::TrustedAdvice<[[u8; 32]; DATA_ROWS]>,
+    profile_b: u64,
+    bytes_b: jolt::TrustedAdvice<DataRows>,
     blind_b: jolt::TrustedAdvice<[u8; 16]>,
     ry_b: jolt::TrustedAdvice<[u64; 4]>,
     // ── shared ──────────────────────────────────────────────────────────────
@@ -116,6 +133,8 @@ fn jmpr_elite_tlsn_real(
     window_end_day: u64,
     min_total: u64,
     premium_min: u64,
+    fx_codes: [[u8; 4]; FX_N],       // 3 ASCII letters ‖ 0; policy-pinned
+    fx_micro: [u64; FX_N],
 ) -> [u8; 32] {
     start_cycle_tracking("subject_binding");
     let hs = *holder_secret.deref();
@@ -126,17 +145,17 @@ fn jmpr_elite_tlsn_real(
     assert_eq32(&Sha256::digest(&m), &root);
     end_cycle_tracking("subject_binding");
 
-    let (am_a, _ni_a, da_a, z_a) = one(
+    let (usd_a, da_a, z_a) = one(
         "A", &hdr_a, &*r_a.deref(), &*s_a.deref(), &q,
         &tc_bcs_a, &tc_path_a, &tc_dirs_a, &ext_bcs_a, ext_len_a as usize, &ext_path_a, &ext_dirs_a,
         bytes_a.deref(), blind_a.deref(), &dom_tc, &dom_ext, &expected_ext_a, expected_len_a as usize,
-        stays_a as usize,
+        stays_a as usize, profile_a, &fx_codes, &fx_micro,
     );
-    let (am_b, _ni_b, da_b, z_b) = one(
+    let (usd_b, da_b, z_b) = one(
         "B", &hdr_b, &*r_b.deref(), &*s_b.deref(), &q,
         &tc_bcs_b, &tc_path_b, &tc_dirs_b, &ext_bcs_b, ext_len_b as usize, &ext_path_b, &ext_dirs_b,
         bytes_b.deref(), blind_b.deref(), &dom_tc, &dom_ext, &expected_ext_b, expected_len_b as usize,
-        stays_b as usize,
+        stays_b as usize, profile_b, &fx_codes, &fx_micro,
     );
 
     if BATCH {
@@ -156,19 +175,19 @@ fn jmpr_elite_tlsn_real(
     // Contract JMPR cohort (clause 3.1a), pure-travel path = 2 of 3 signals:
     //   (ii) annual travel spend in the low five figures  → total >= min_total, and
     //   (iii) at least one premium booking of US$2,000+   → some stay >= premium_min.
-    // Both measured over the same in-circuit window. Nights stay committed (bound
-    // under the notary signature) but are not a gate in this path.
+    // Both measured over the same in-circuit window, in USD cents after the
+    // policy-pinned FX table (an unlisted currency contributes 0 — fail closed).
     let mut total: u64 = 0;
     let mut has_premium: bool = false;
     let mut k = 0usize;
     while k < N_MAX {
         if da_a[k] >= window_start_day && da_a[k] < window_end_day {
-            total = total.wrapping_add(am_a[k]);
-            if am_a[k] >= premium_min { has_premium = true; }
+            total = total.wrapping_add(usd_a[k]);
+            if usd_a[k] >= premium_min { has_premium = true; }
         }
         if da_b[k] >= window_start_day && da_b[k] < window_end_day {
-            total = total.wrapping_add(am_b[k]);
-            if am_b[k] >= premium_min { has_premium = true; }
+            total = total.wrapping_add(usd_b[k]);
+            if usd_b[k] >= premium_min { has_premium = true; }
         }
         k += 1;
     }
@@ -186,66 +205,81 @@ fn jmpr_elite_tlsn_real(
     out
 }
 
+/// Verifies one presentation (signature digest, commitment leaf, host leaf) and
+/// parses its committed records. Returns (usd_cents, day, z) per stay; unused
+/// slots are 0 (day 0 is outside any window).
 #[allow(clippy::too_many_arguments)]
 fn one(
     tag: &str,
     hdr: &[[u8; 32]; 2], r: &[u64; 4], s: &[u64; 4], q: &[u64; 8],
     tc_bcs: &[[u8; 32]; TC_ROWS], tc_path: &[[u8; 32]; DEPTH], tc_dirs: &[u8; DEPTH],
     ext_bcs: &[u8; EXT_MAX], ext_len: usize, ext_path: &[[u8; 32]; DEPTH], ext_dirs: &[u8; DEPTH],
-    bytes_rows: &[[u8; 32]; DATA_ROWS], blinder: &[u8; 16],
+    bytes_rows: &DataRows, blinder: &[u8; 16],
     dom_tc: &[u8; DOM_LEN], dom_ext: &[u8; DOM_LEN], expected_ext: &[u8; EXT_MAX], expected_len: usize,
-    stays: usize,
-) -> ([u64; N_MAX], [u64; N_MAX], [u64; N_MAX], [u64; 4]) {
+    stays: usize, profile: u64, fx_codes: &[[u8; 4]; FX_N], fx_micro: &[u64; FX_N],
+) -> ([u64; N_MAX], [u64; N_MAX], [u64; 4]) {
     if stays == 0 || stays > N_MAX { panic!("stays out of range"); }
-    let dlen = data_len(stays);
-    let tlen = tc_len(stays);
+    let rps = ranges_per_stay(profile);
+    if rps == 0 { panic!("unknown profile"); }
+    let nranges = rps * stays;
+    let tlen = tc_len(nranges);
+
+    // 0. the RangeSet out of the public bcs: byte 2 is the ULEB128 range count
+    //    (≤ 127), then (start, end) u64 LE pairs. Positions are under the signed
+    //    root, so the prover cannot move a range; it can only choose which to commit.
+    if tag == "A" { start_cycle_tracking("ranges_A"); } else { start_cycle_tracking("ranges_B"); }
+    if tcb(tc_bcs, 2) as usize != nranges { panic!("range count mismatch"); }
+    let mut starts = [0u64; RANGES_MAX]; let mut lens = [0usize; RANGES_MAX];
+    let mut dlen = 0usize; let mut prev_end = 0u64;
+    let mut i = 0usize;
+    while i < nranges {
+        let st = tc_u64(tc_bcs, 3 + 16 * i); let en = tc_u64(tc_bcs, 11 + 16 * i);
+        if en <= st || st < prev_end { panic!("ranges not ascending"); }
+        starts[i] = st; lens[i] = (en - st) as usize; dlen += lens[i]; prev_end = en;
+        i += 1;
+    }
+    if dlen > DATA_MAX { panic!("data too long"); }
+    if tag == "A" { end_cycle_tracking("ranges_A"); } else { end_cycle_tracking("ranges_B"); }
+
     // 1. notary signed the 54-byte header — here only the digest; the signature
-    //    check is either done per-presentation (BATCH=false) or folded by the caller.
+    //    check is folded by the caller (BATCH) or done here.
     let mut h54 = [0u8; 54];
     h54[..32].copy_from_slice(&hdr[0]);
     h54[32..].copy_from_slice(&hdr[1][..22]);
     let hd = Sha256::digest(&h54);
     if !BATCH {
-        if tag == "A" { start_cycle_tracking("ecdsa_A"); } else { start_cycle_tracking("ecdsa_B"); }
         let z = Secp256k1Fr::from_u64_arr(&digest_to_scalar(&hd)).unwrap_or_spoil_proof();
         let rr = Secp256k1Fr::from_u64_arr(r).unwrap_or_spoil_proof();
         let ss = Secp256k1Fr::from_u64_arr(s).unwrap_or_spoil_proof();
         let qq = Secp256k1Point::from_u64_arr(q).unwrap_or_spoil_proof();
         ecdsa_verify(z, rr, ss, qq).unwrap_or_spoil_proof();
-        if tag == "A" { end_cycle_tracking("ecdsa_A"); } else { end_cycle_tracking("ecdsa_B"); }
     }
-    // root = last 32 bytes of the 54-byte header (id16 ‖ ver4 ‖ alg1 ‖ len1 ‖ root32)
     let mut root = [0u8; 32];
     root.copy_from_slice(&h54[22..54]);
 
     // 2. commitment leaf: recompute the inner hash from the preimage, splice it into
     //    the public bcs, hash with the domain, walk to root
     if tag == "A" { start_cycle_tracking("commit_leaf_A"); } else { start_cycle_tracking("commit_leaf_B"); }
-    // preimage = digits[..dlen] ‖ blinder — hashed over exactly dlen + 16 bytes
     let mut pre = [0u8; DATA_MAX + 16];
-    let mut i = 0usize;
-    while i < dlen { pre[i] = bytes_rows[i / 32][i % 32]; i += 1; }
+    // row-wise copy: whole 32-byte rows up to the last partial one (no per-byte div/mod)
+    let full_rows = dlen / 32;
+    let mut row = 0usize;
+    while row < full_rows { pre[row * 32..row * 32 + 32].copy_from_slice(&bytes_rows[row / 16][row % 16]); row += 1; }
+    let rem = dlen % 32;
+    if rem != 0 { pre[full_rows * 32..dlen].copy_from_slice(&bytes_rows[full_rows / 16][full_rows % 16][..rem]); }
     pre[dlen..dlen + 16].copy_from_slice(blinder);
     let inner = Sha256::digest(&pre[..dlen + 16]);
-    // leaf preimage = domain ‖ bcs[..tlen]; the bcs must ALSO declare `stays·3`
-    // ranges (byte 2 is the ULEB128 range count for ≤127), else a prover could
-    // claim fewer stays than the commitment covers and hash a truncated bcs.
     let mut leaf_pre = [0u8; DOM_LEN + TC_MAX];
     leaf_pre[..DOM_LEN].copy_from_slice(dom_tc);
-    i = 0;
-    while i < tlen { leaf_pre[DOM_LEN + i] = tc_bcs[i / 32][i % 32]; i += 1; }
-    if leaf_pre[DOM_LEN + 2] as usize != RANGES_PER_STAY * stays { panic!("range count mismatch"); }
-    // the public bcs carries the hash too; require it to equal what we recomputed,
-    // then hash the whole thing — so the leaf is bound to OUR preimage
+    let full = tlen / 32; row = 0;
+    while row < full { leaf_pre[DOM_LEN + row * 32..DOM_LEN + row * 32 + 32].copy_from_slice(&tc_bcs[row]); row += 1; }
+    if tlen % 32 != 0 { leaf_pre[DOM_LEN + full * 32..DOM_LEN + tlen].copy_from_slice(&tc_bcs[full][..tlen % 32]); }
     assert_eq32(&inner, &slice32(&leaf_pre, DOM_LEN + tlen - 32));
     let tc_leaf = Sha256::digest(&leaf_pre[..DOM_LEN + tlen]);
     assert_eq32(&merkle_up(&tc_leaf, tc_path, tc_dirs), &root);
     if tag == "A" { end_cycle_tracking("commit_leaf_A"); } else { end_cycle_tracking("commit_leaf_B"); }
 
     // 3. host leaf: the notary-added extension equals the partner's expected bytes.
-    //    The comparison length is the PARTNER's (expected_len), never the prover's
-    //    ext_len: a prover-chosen length of 0 would skip the compare. ext_len is
-    //    still needed to hash the right number of bytes — and it must agree.
     if tag == "A" { start_cycle_tracking("host_leaf_A"); } else { start_cycle_tracking("host_leaf_B"); }
     if ext_len != expected_len { panic!("host mismatch"); }
     i = 0;
@@ -260,30 +294,163 @@ fn one(
     assert_eq32(&merkle_up(&ext_leaf, ext_path, ext_dirs), &root);
     if tag == "A" { end_cycle_tracking("host_leaf_A"); } else { end_cycle_tracking("host_leaf_B"); }
 
-    // 4. parse digits — but first assert each field's committed bytes are
-    //    literally `"amount":` / `"nights":` / `"checkout_day":` followed by the
-    //    digits. This is what binds the digits to their JSON meaning: the leaf is
-    //    under the signed root, so the key prefix is attested too, and a prover
-    //    can no longer commit an arbitrary digit run and call it spend.
+    // 4. parse the provider's own bytes, per profile
     if tag == "A" { start_cycle_tracking("parse_A"); } else { start_cycle_tracking("parse_B"); }
-    let mut am = [0u64; N_MAX]; let mut ni = [0u64; N_MAX]; let mut da = [0u64; N_MAX];
-    let mut k = 0usize;
-    while k < stays {
-        let o = k * STAY_BYTES;
-        assert_key(&pre[o..o + AM_KEY], K_AMOUNT);
-        am[k] = digits(&pre[o + AM_KEY..o + AM_KEY + AM_DIG]);
-        let no = o + AM_KEY + AM_DIG;                                  // 17
-        assert_key(&pre[no..no + NI_KEY], K_NIGHTS);
-        ni[k] = digits(&pre[no + NI_KEY..no + NI_KEY + NI_DIG]);
-        let do_ = no + NI_KEY + NI_DIG;                               // 28
-        assert_key(&pre[do_..do_ + DA_KEY], K_DAY);
-        da[k] = digits(&pre[do_ + DA_KEY..do_ + DA_KEY + DA_DIG]);
-        k += 1;
+    let mut usd = [0u64; N_MAX]; let mut day = [0u64; N_MAX];
+    let mut off = 0usize; let mut k = 0usize;
+    if profile == PROFILE_BOOKING {
+        while k < stays {
+            let w = &pre[off..off + lens[k]];
+            let (cents, ccy, d) = parse_booking_window(w);
+            usd[k] = fx(cents, &ccy, fx_codes, fx_micro); day[k] = d;
+            off += lens[k]; k += 1;
+        }
+    } else {
+        let mut prev_r1 = 0u64;
+        while k < stays {
+            let (l1, l2, l3) = (lens[3 * k], lens[3 * k + 1], lens[3 * k + 2]);
+            let (s1, s2, s3) = (starts[3 * k], starts[3 * k + 1], starts[3 * k + 2]);
+            if k > 0 && s1 - prev_r1 < AB_NODE_MIN { panic!("band"); }
+            if s2 - s1 < AB_R2_BAND.0 || s2 - s1 > AB_R2_BAND.1 { panic!("band"); }
+            if s3 - s1 < AB_R3_BAND.0 || s3 - s1 > AB_R3_BAND.1 { panic!("band"); }
+            let cents = parse_airbnb_r1(&pre[off..off + l1]);
+            assert_key(&pre[off + l1..off + l1 + l2], AB_R2);
+            if l3 != AB_R3_PREFIX.len() + 10 { panic!("bad key len"); }
+            assert_key(&pre[off + l1 + l2..off + l1 + l2 + AB_R3_PREFIX.len()], AB_R3_PREFIX);
+            let d = parse_date(&pre[off + l1 + l2 + AB_R3_PREFIX.len()..off + l1 + l2 + l3]);
+            usd[k] = cents; day[k] = d;                   // Airbnb: USD pinned in R1
+            prev_r1 = s1; off += l1 + l2 + l3; k += 1;
+        }
     }
     if tag == "A" { end_cycle_tracking("parse_A"); } else { end_cycle_tracking("parse_B"); }
-    (am, ni, da, digest_to_scalar(&hd))
+    (usd, day, digest_to_scalar(&hd))
 }
 
+/// Booking MyTrips reservation window: exactly one `"startDateTime":"`, one
+/// `"endDateTime":"`, one price object; `"amount":` and `"currency":"` exactly
+/// once, both inside the price object. Returns (cents, currency, checkout day).
+/// Single pass: every key starts with `"`; the second byte selects the candidate.
+fn parse_booking_window(w: &[u8]) -> (u64, [u8; 3], u64) {
+    let n = w.len();
+    if n > BK_WINDOW_MAX || n < 64 { panic!("window len"); }
+    let (mut ps, mut pe, mut pp, mut pa, mut pc) = (usize::MAX, usize::MAX, usize::MAX, usize::MAX, usize::MAX);
+    let (mut cs, mut ce, mut cp, mut ca, mut cc) = (0u8, 0u8, 0u8, 0u8, 0u8);
+    let mut i = 0usize;
+    while i + 1 < n {
+        if w[i] == b'"' {
+            let c = w[i + 1];
+            if c == b's' { if key_at(w, i, K_START) { ps = i; cs += 1; } }
+            else if c == b'e' { if key_at(w, i, K_END) { pe = i; ce += 1; } }
+            else if c == b'p' { if key_at(w, i, K_PRICE) { pp = i; cp += 1; } }
+            else if c == b'a' { if key_at(w, i, K_AMOUNT) { pa = i; ca += 1; } }
+            else if c == b'c' { if key_at(w, i, K_CURRENCY) { pc = i; cc += 1; } }
+        }
+        i += 1;
+    }
+    if cs != 1 || ce != 1 || cp != 1 || ca != 1 || cc != 1 { panic!("duplicate key"); }
+    // price object: from the key to the first `}`; no `{` inside
+    let mut j = pp + K_PRICE.len(); let close;
+    loop {
+        if j >= n { panic!("price object"); }
+        if w[j] == b'{' { panic!("price object"); }
+        if w[j] == b'}' { close = j; break; }
+        j += 1;
+    }
+    if pa < pp || pa > close || pc < pp || pc > close { panic!("amount outside price"); }
+    let start_day = parse_date(&w[ps + K_START.len()..ps + K_START.len() + 10]);
+    let end_day = parse_date(&w[pe + K_END.len()..pe + K_END.len() + 10]);
+    if end_day <= start_day || end_day - start_day > 365 { panic!("nights"); }
+    let cents = parse_decimal(w, pa + K_AMOUNT.len(), close + 1);   // `end` is exclusive; the `}` at `close` is the terminator
+    let mut ccy = [0u8; 3]; let c0 = pc + K_CURRENCY.len();
+    let mut t = 0usize;
+    while t < 3 { let b = w[c0 + t]; if b < b'A' || b > b'Z' { panic!("currency"); } ccy[t] = b; t += 1; }
+    if w[c0 + 3] != b'"' { panic!("currency"); }
+    (cents, ccy, end_day)
+}
+
+/// Airbnb R1: `"amount":"$1,234.56","currency":"USD"` — the `$` right after the
+/// quote is part of the key, so a refund (`"- $`) can never be committed.
+fn parse_airbnb_r1(r: &[u8]) -> u64 {
+    let n = r.len();
+    if n > AB_R1_MAX || n < AB_R1_PREFIX.len() + 1 + AB_R1_SUFFIX.len() { panic!("bad key len"); }
+    assert_key(&r[..AB_R1_PREFIX.len()], AB_R1_PREFIX);
+    let mut i = AB_R1_PREFIX.len(); let mut int: u64 = 0; let mut nd = 0usize;
+    while i < n && (r[i] == b',' || (r[i] >= b'0' && r[i] <= b'9')) {
+        if r[i] != b',' { int = int.wrapping_mul(10).wrapping_add((r[i] - b'0') as u64); nd += 1; }
+        i += 1;
+    }
+    if nd == 0 || nd > 8 { panic!("amount"); }
+    let mut cents = int.wrapping_mul(100);
+    if i < n && r[i] == b'.' {
+        if i + 2 >= n { panic!("amount"); }
+        cents = cents.wrapping_add(digit(r[i + 1]).wrapping_mul(10)).wrapping_add(digit(r[i + 2]));
+        i += 3;
+    }
+    if n - i != AB_R1_SUFFIX.len() { panic!("bad key len"); }
+    assert_key(&r[i..], AB_R1_SUFFIX);
+    cents
+}
+
+/// `D{1,8}(.D{1,5})?` ending at `,` or `}` before `end`; cents truncated, never
+/// rounded up.
+fn parse_decimal(w: &[u8], from: usize, end: usize) -> u64 {
+    let mut i = from; let mut int: u64 = 0; let mut nd = 0usize;
+    while i < end && w[i] >= b'0' && w[i] <= b'9' { int = int.wrapping_mul(10).wrapping_add((w[i] - b'0') as u64); nd += 1; i += 1; }
+    if nd == 0 || nd > 8 { panic!("amount"); }
+    let mut cents = int.wrapping_mul(100);
+    if i < end && w[i] == b'.' {
+        i += 1; let mut f = 0usize; let mut mul = 10u64;
+        while i < end && w[i] >= b'0' && w[i] <= b'9' {
+            if f < 2 { cents = cents.wrapping_add(((w[i] - b'0') as u64).wrapping_mul(mul)); mul /= 10; }
+            f += 1; i += 1;
+        }
+        if f == 0 || f > 5 { panic!("amount"); }
+    }
+    if i >= end || (w[i] != b',' && w[i] != b'}') { panic!("amount"); }
+    cents
+}
+
+/// `YYYY-MM-DD` → days since 1970-01-01 (Hinnant's days_from_civil).
+fn parse_date(d: &[u8]) -> u64 {
+    if d.len() != 10 || d[4] != b'-' || d[7] != b'-' { panic!("date"); }
+    let y = digit(d[0]) * 1000 + digit(d[1]) * 100 + digit(d[2]) * 10 + digit(d[3]);
+    let m = digit(d[5]) * 10 + digit(d[6]);
+    let dd = digit(d[8]) * 10 + digit(d[9]);
+    if y < 2000 || y > 2100 || m < 1 || m > 12 || dd < 1 || dd > 31 { panic!("date"); }
+    let (y, m, dd) = (y as i64, m as i64, dd as i64);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + dd - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146097 + doe - 719468) as u64
+}
+
+fn fx(cents: u64, ccy: &[u8; 3], codes: &[[u8; 4]; FX_N], micro: &[u64; FX_N]) -> u64 {
+    let mut i = 0usize;
+    while i < FX_N {
+        if codes[i][0] == ccy[0] && codes[i][1] == ccy[1] && codes[i][2] == ccy[2] {
+            return ((cents as u128 * micro[i] as u128) / 1_000_000u128) as u64;
+        }
+        i += 1;
+    }
+    0
+}
+
+#[inline(always)] fn digit(b: u8) -> u64 { if b < b'0' || b > b'9' { panic!("non-digit"); } (b - b'0') as u64 }
+#[inline(always)] fn tcb(t: &[[u8; 32]; TC_ROWS], i: usize) -> u8 { t[i / 32][i % 32] }
+fn tc_u64(t: &[[u8; 32]; TC_ROWS], at: usize) -> u64 {
+    let mut v = 0u64; let mut i = 0usize;
+    while i < 8 { v |= (tcb(t, at + i) as u64) << (8 * i); i += 1; }
+    v
+}
+fn key_at(w: &[u8], at: usize, key: &[u8]) -> bool {
+    if at + key.len() > w.len() { return false; }
+    let mut i = 0usize;
+    while i < key.len() { if w[at + i] != key[i] { return false; } i += 1; }
+    true
+}
 /// rs_merkle: node = H(left‖right); dir 2 = this level's node was promoted (odd count).
 fn merkle_up(leaf: &[u8; 32], path: &[[u8; 32]; DEPTH], dirs: &[u8; DEPTH]) -> [u8; 32] {
     let mut cur = *leaf;
@@ -299,17 +466,9 @@ fn merkle_up(leaf: &[u8; 32], path: &[[u8; 32]; DEPTH], dirs: &[u8; DEPTH]) -> [
     }
     cur
 }
-
 fn slice32(b: &[u8], off: usize) -> [u8; 32] { let mut o = [0u8; 32]; o.copy_from_slice(&b[off..off + 32]); o }
-
-fn digits(b: &[u8]) -> u64 {
-    let mut v: u64 = 0; let mut i = 0usize;
-    while i < b.len() { let c = b[i]; if c < b'0' || c > b'9' { panic!("non-digit"); } v = v.wrapping_mul(10).wrapping_add((c - b'0') as u64); i += 1; }
-    v
-}
 fn assert_eq32(a: &[u8; 32], b: &[u8; 32]) { let mut i = 0usize; while i < 32 { if a[i] != b[i] { panic!("hash mismatch"); } i += 1; } }
-/// The committed field prefix must be exactly the JSON key. Spoils the proof
-/// (panic) on any mismatch — this is the semantic binding of Finding 1.
+/// The committed bytes must be exactly the expected key — the semantic binding.
 fn assert_key(got: &[u8], want: &[u8]) {
     if got.len() != want.len() { panic!("bad key len"); }
     let mut i = 0usize; while i < want.len() { if got[i] != want[i] { panic!("bad key"); } i += 1; }
@@ -325,21 +484,19 @@ fn digest_to_scalar(d: &[u8; 32]) -> [u64; 4] {
 /// re-deriving anything. Excluded from the no_std guest build.
 #[cfg(not(feature = "guest"))]
 pub mod inputs {
-    use super::{DATA_ROWS, DEPTH, DOM_LEN, EXT_MAX, TC_ROWS};
+    use super::{DataRows, DEPTH, DOM_LEN, EXT_MAX, FX_N, TC_ROWS};
     use serde::{Deserialize, Serialize};
-
     #[derive(Serialize, Deserialize, Clone)]
     pub struct Src {
         pub hdr: [[u8; 32]; 2],
         pub r: [u64; 4], pub s: [u64; 4], pub ry: [u64; 4],
         pub tc_bcs: [[u8; 32]; TC_ROWS], pub tc_path: [[u8; 32]; DEPTH], pub tc_dirs: [u8; DEPTH],
         pub ext_bcs: [u8; EXT_MAX], pub ext_len: u64, pub ext_path: [[u8; 32]; DEPTH], pub ext_dirs: [u8; DEPTH],
-        pub stays: u64,
-        pub bytes: [[u8; 32]; DATA_ROWS], pub blinder: [u8; 16],
+        pub stays: u64, pub profile: u64,
+        pub bytes: DataRows, pub blinder: [u8; 16],
     }
-
     #[derive(Serialize, Deserialize, Clone)]
-    pub struct V2Inputs {
+    pub struct V3Inputs {
         pub a: Src, pub b: Src,
         pub q: [u64; 8], pub dom_tc: [u8; DOM_LEN], pub dom_ext: [u8; DOM_LEN],
         pub expected_ext_a: [u8; EXT_MAX], pub expected_ext_b: [u8; EXT_MAX],
@@ -347,5 +504,6 @@ pub mod inputs {
         pub holder_secret: [u8; 32], pub subject_root: [u8; 32], pub partner_id: [u8; 32],
         pub window_start_day: u64, pub window_end_day: u64,
         pub min_total: u64, pub premium_min: u64,
+        pub fx_codes: [[u8; 4]; FX_N], pub fx_micro: [u64; FX_N],
     }
 }

@@ -33,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
                     let v = match tokio::task::spawn_blocking({
                         let bytes = bytes.clone();
                         let spent = log.spent();
-                        move || verify_jmpr_elite_v2(&bytes, &cfg.elf, &cfg.policy, &cfg.trusted, Config::now_day(), |u| !spent.contains(u))
+                        move || verify_jmpr_elite(&bytes, &cfg.elf, &cfg.policy, &cfg.trusted, Config::now_day(), |u| !spent.contains(u))
                     }).await? {
                         Ok(v) => v,
                         Err(err) => { tracing::warn!("verify {}: {err}", e.bundle_id); continue }

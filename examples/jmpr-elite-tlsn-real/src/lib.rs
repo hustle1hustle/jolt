@@ -1,18 +1,19 @@
-//! Partner-side SDK for verifying REP `jmpr-elite/v2` proof bundles.
+//! Partner-side SDK for verifying REP `jmpr-elite/v3` proof bundles (real-response layout,
+//! rep/REP_JMPR_REAL_LAYOUT_SPEC.md).
 //!
 //! This is the reusable core a partner (JMPR / Dunia) links or runs to decide
 //! ELITE. Until now the entire pin-then-verify orchestration lived inside the
 //! `partner-verify-v2` binary's `main()` and could not be imported; here it is a
-//! single `verify_jmpr_elite_v2()` returning a structured [`Verdict`] that both
+//! single `verify_jmpr_elite()` returning a structured [`Verdict`] that both
 //! the human CLI and the `--json` machine interface render.
 //!
 //! Trust model (unchanged): the partner pins the NOTARY's key, the guest program,
-//! the thresholds, and the expected host per source. REP is not a party this
+//! the thresholds, the expected host + layout profile per source, and the FX table. REP is not a party this
 //! verifier has to believe about the member's data. Every policy check runs
 //! BEFORE any cryptography; a failed policy check means the ZK proof is never
 //! evaluated.
 //!
-//! Replay is left to the caller: `verify_jmpr_elite_v2` takes a read-only
+//! Replay is left to the caller: `verify_jmpr_elite` takes a read-only
 //! `is_fresh` predicate over attestation Uids and reports freshness as a check;
 //! the caller records the Uids only after a granted verdict.
 
@@ -32,14 +33,25 @@ pub struct Policy {
     /// Expected TLS host per source, exactly as the notary attested it.
     pub host_a: String,
     pub host_b: String,
+    /// Layout profile per source (guest::PROFILE_BOOKING / PROFILE_AIRBNB); pinned
+    /// with the host so a Booking attestation cannot be parsed under Airbnb rules.
+    pub profile_a: u64,
+    pub profile_b: u64,
     pub n_max: u64,
+    /// FX table the guest converted with: `usd_cents = cents · micro / 1e6`. The
+    /// bundle's table must equal this one byte for byte; rates are policy, not the
+    /// prover's choice. Default: USD only — any other currency contributes 0.
+    pub fx_codes: [[u8; 4]; guest::FX_N],
+    pub fx_micro: [u64; guest::FX_N],
 }
 
 impl Policy {
     /// The agreed JMPR cohort policy (contract clause 3.1a, pure-travel path =
     /// 2 of 3 signals): annual (≤400-day) Booking + Airbnb travel spend in the
     /// low five figures AND at least one premium booking of US$2,000+.
-    pub fn jmpr_elite_v2() -> Self {
+    pub fn jmpr_elite() -> Self {
+        let mut fx_codes = [[0u8; 4]; guest::FX_N]; fx_codes[0][..3].copy_from_slice(b"USD");
+        let mut fx_micro = [0u64; guest::FX_N]; fx_micro[0] = guest::FX_USD_MICRO;
         Policy {
             min_total_cents: 1_500_000,   // signal (ii): low five figures
             premium_min_cents: 200_000,   // signal (iii): a booking ≥ $2,000
@@ -47,9 +59,14 @@ impl Policy {
             max_window_days: 400,
             host_a: "www.booking.com".into(),
             host_b: "www.airbnb.com".into(),
+            profile_a: guest::PROFILE_BOOKING,
+            profile_b: guest::PROFILE_AIRBNB,
             n_max: guest::N_MAX as u64,
+            fx_codes, fx_micro,
         }
     }
+    #[deprecated(note = "renamed to Policy::jmpr_elite (v3 layout)")]
+    pub fn jmpr_elite_v2() -> Self { Self::jmpr_elite() }
 }
 
 /// One named policy/crypto check, in the order it was evaluated.
@@ -113,15 +130,15 @@ pub fn expected_ext(host: &str) -> ([u8; 32], u64) {
 pub fn audited_program(elf_sha256: [u8; 32]) -> ProgramDescriptor {
     ProgramDescriptor {
         elf_sha256,
-        max_input_size: 4096,
-        max_trusted_advice_size: 4096,
+        max_input_size: 8192,
+        max_trusted_advice_size: 16384,
         max_untrusted_advice_size: 0,
         max_output_size: 4096,
         stack_size: 65536,
         heap_size: 262144,
         max_trace_length: 1048576,
         toolchain: "rust-1.95".into(),
-        predicate: "jmpr-elite/v2".into(),
+        predicate: "jmpr-elite/v3".into(),
     }
 }
 
@@ -160,14 +177,14 @@ fn to_arrays(src: &AttestedSource) -> ([[u8; 32]; guest::TC_ROWS], [[u8; 32]; gu
     (tc, tp, td, ep, ed)
 }
 
-/// Verify a `jmpr-elite/v2` bundle against a partner policy and a trusted-notary
+/// Verify a `jmpr-elite/v3` bundle against a partner policy and a trusted-notary
 /// registry. Pure: it performs no replay side effects — pass `is_fresh` to
 /// consult the caller's Uid registry, and record the Uids yourself only if the
 /// returned verdict is `granted`.
 ///
 /// `now_day` is days since the Unix epoch (UTC). The ZK proof is evaluated only
 /// if every policy check passes.
-pub fn verify_jmpr_elite_v2(
+pub fn verify_jmpr_elite(
     bundle_bytes: &[u8],
     elf: &[u8],
     policy: &Policy,
@@ -178,12 +195,12 @@ pub fn verify_jmpr_elite_v2(
     let b = ProofBundle::decode(bundle_bytes).map_err(|e| format!("bundle decode: {e}"))?;
     let program_id_hex = hex::encode(b.program.program_id());
 
-    let PublicInputs::JmprEliteV2 {
-        subject_pairwise, partner_id, a, b: bb, notary_q,
-        window_start_day, window_end_day, min_total_cents, premium_min_cents,
+    let PublicInputs::JmprEliteV3 {
+        subject_pairwise, partner_id, a, b: bb, profile_a, profile_b, notary_q,
+        window_start_day, window_end_day, min_total_cents, premium_min_cents, fx_codes, fx_micro,
     } = b.inputs.clone()
     else {
-        return Err(format!("wrong predicate: bundle carries {}, this verifier checks jmpr-elite/v2", b.program.predicate));
+        return Err(format!("wrong predicate: bundle carries {}, this verifier checks jmpr-elite/v3", b.program.predicate));
     };
 
     let predicate = b.predicate_text();
@@ -228,8 +245,14 @@ pub fn verify_jmpr_elite_v2(
     add!(format!("source A host is {}", policy.host_a), a.ext_bcs == exp_a && a.ext_len == len_a, String::new());
     add!(format!("source B host is {}", policy.host_b), bb.ext_bcs == exp_b && bb.ext_len == len_b, String::new());
 
-    // 6. stays within N_MAX
-    add!("stays within N_MAX", (1..=policy.n_max).contains(&a.stays) && (1..=policy.n_max).contains(&bb.stays),
+    add!("source A layout profile", profile_a == policy.profile_a, format!("{profile_a}"));
+    add!("source B layout profile", profile_b == policy.profile_b, format!("{profile_b}"));
+    // 5b. FX table is the policy's, byte for byte
+    add!("fx table equals policy", fx_codes == policy.fx_codes && fx_micro == policy.fx_micro,
+        policy.fx_codes.iter().zip(policy.fx_micro.iter()).filter(|(c, m)| c[0] != 0 && **m != 0)
+            .map(|(c, m)| format!("{}={:.4}", String::from_utf8_lossy(&c[..3]), *m as f64 / 1e6)).collect::<Vec<_>>().join(","));
+    // 6. records within N_MAX
+    add!("records within N_MAX", (1..=policy.n_max).contains(&a.stays) && (1..=policy.n_max).contains(&bb.stays),
         format!("{} + {}", a.stays, bb.stays));
 
     // 7. partner id
@@ -276,10 +299,11 @@ pub fn verify_jmpr_elite_v2(
     // POLICY values and EXPECTED host bytes, never the bundle's — the pins above
     // established equality, so passing ours means a tampered bundle cannot win.
     let ok = verify(
-        a.header_rows, tca, tpa, tda, a.ext_bcs, a.ext_len, epa, eda, a.stays,
-        bb.header_rows, tcb, tpb, tdb, bb.ext_bcs, bb.ext_len, epb, edb, bb.stays,
+        a.header_rows, tca, tpa, tda, a.ext_bcs, a.ext_len, epa, eda, a.stays, policy.profile_a,
+        bb.header_rows, tcb, tpb, tdb, bb.ext_bcs, bb.ext_len, epb, edb, bb.stays, policy.profile_b,
         notary_q, dom_tc, dom_ext, exp_a, exp_b, len_a, len_b, policy.partner_id,
         window_start_day, window_end_day, policy.min_total_cents, policy.premium_min_cents,
+        policy.fx_codes, policy.fx_micro,
         subject_pairwise, b.panicked, ta_commitment, proof,
     );
     let verify_ms = t0.elapsed().as_millis() as u64;
@@ -294,6 +318,13 @@ pub fn verify_jmpr_elite_v2(
         crypto_verified: Some(ok), verify_ms: Some(verify_ms), reason,
     })
 }
+
+/// Kept for existing callers; the verifier is the v3 one.
+#[deprecated(note = "renamed to verify_jmpr_elite (v3 layout)")]
+pub fn verify_jmpr_elite_v2(
+    bundle_bytes: &[u8], elf: &[u8], policy: &Policy, trusted_notaries: &[[u64; 8]], now_day: u64,
+    is_fresh: impl Fn(&[u8; 16]) -> bool,
+) -> Result<Verdict, String> { verify_jmpr_elite(bundle_bytes, elf, policy, trusted_notaries, now_day, is_fresh) }
 
 #[cfg(test)]
 mod tests {

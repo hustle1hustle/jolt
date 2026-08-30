@@ -355,9 +355,9 @@ fn src_to_source(s: &guest_v2::inputs::Src, ext_len: u64) -> rep_bundle::Atteste
 
 #[uniffi::export]
 pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
-    use guest_v2::inputs::V2Inputs;
-    let v: V2Inputs = bincode::serde::decode_from_slice(&inputs, rep_bundle::bincode_config())
-        .expect("decode V2Inputs").0;
+    use guest_v2::inputs::V3Inputs;
+    let v: V3Inputs = bincode::serde::decode_from_slice(&inputs, rep_bundle::bincode_config())
+        .expect("decode V3Inputs").0;
 
     rep_bundle::urs::ensure_cached(rep_bundle::urs::DEFAULT_MAX_LOG_N);
     // v2 guest memory config: heap 262144, trace 1048576.
@@ -389,18 +389,18 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
             pk.fetch_max(current_rss_bytes(), std::sync::atomic::Ordering::Relaxed); }) };
     let t0 = Instant::now();
     let (out, proof, io) = prove(
-        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays, ta!(a.bytes), ta!(a.blinder), ta!(a.ry),
-        b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays, ta!(b.bytes), ta!(b.blinder), ta!(b.ry),
+        a.hdr, ta!(a.r), ta!(a.s), a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays, a.profile, ta!(a.bytes), ta!(a.blinder), ta!(a.ry),
+        b.hdr, ta!(b.r), ta!(b.s), b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays, b.profile, ta!(b.bytes), ta!(b.blinder), ta!(b.ry),
         v.q, v.dom_tc, v.dom_ext, v.expected_ext_a, v.expected_ext_b, v.expected_len_a, v.expected_len_b,
         ta!(v.holder_secret), ta!(v.subject_root), v.partner_id,
-        v.window_start_day, v.window_end_day, v.min_total, v.premium_min,
+        v.window_start_day, v.window_end_day, v.min_total, v.premium_min, v.fx_codes, v.fx_micro,
         tac, hint);
     let prove_ms = t0.elapsed().as_millis() as u64;
     stop.store(true, std::sync::atomic::Ordering::Relaxed); let _ = sampler.join();
     let peak_rss_bytes = peak.load(std::sync::atomic::Ordering::Relaxed);
     let cycles = proof.trace_length as u64;
 
-    // Assemble the partner-facing v2 bundle (ProofBundle / JmprEliteV2) BEFORE
+    // Assemble the partner-facing bundle (ProofBundle / JmprEliteV3) BEFORE
     // verify() consumes `proof` and `vtac`. Same shape as the desktop issuer
     // (issued_at / nonce / proof bytes differ per run), so `partner-verify-v2`
     // accepts it and the app can upload it to the blob store.
@@ -409,9 +409,9 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
     let ta_commitment_bytes = bincode::serde::encode_to_vec(&vtac, cfg).unwrap_or_default();
     let program_desc = rep_bundle::ProgramDescriptor {
         elf_sha256: rep_bundle::sha256(&elf),
-        max_input_size: 4096, max_trusted_advice_size: 4096, max_untrusted_advice_size: 0,
+        max_input_size: 8192, max_trusted_advice_size: 16384, max_untrusted_advice_size: 0,
         max_output_size: 4096, stack_size: 65536, heap_size: 262144, max_trace_length: 1048576,
-        toolchain: "rust-1.95".into(), predicate: "jmpr-elite/v2".into(),
+        toolchain: "rust-1.95".into(), predicate: "jmpr-elite/v3".into(),
     };
     let mut px = [0u8; 32];
     let mut py = [0u8; 32];
@@ -426,11 +426,13 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
         &rep_bundle::ProofBundle {
             version: rep_bundle::BUNDLE_VERSION,
             program: program_desc,
-            inputs: rep_bundle::PublicInputs::JmprEliteV2 {
+            inputs: rep_bundle::PublicInputs::JmprEliteV3 {
                 subject_pairwise: out, partner_id: v.partner_id,
                 a: src_to_source(&v.a, v.expected_len_a), b: src_to_source(&v.b, v.expected_len_b),
+                profile_a: v.a.profile, profile_b: v.b.profile,
                 notary_q: v.q, window_start_day: v.window_start_day, window_end_day: v.window_end_day,
                 min_total_cents: v.min_total, premium_min_cents: v.premium_min,
+                fx_codes: v.fx_codes, fx_micro: v.fx_micro,
             },
             q: v.q,
             envelope: rep_bundle::Envelope { signer_pubkey_x: px, signer_pubkey_y: py, issued_at, nonce },
@@ -442,10 +444,10 @@ pub fn jmpr_tlsn_selftest(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof {
     let verify = build_verifier_jmpr_elite_tlsn_real(verifier_pp);
     let t1 = Instant::now();
     let verified = verify(
-        a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays,
-        b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays,
+        a.hdr, a.tc_bcs, a.tc_path, a.tc_dirs, a.ext_bcs, a.ext_len, a.ext_path, a.ext_dirs, a.stays, a.profile,
+        b.hdr, b.tc_bcs, b.tc_path, b.tc_dirs, b.ext_bcs, b.ext_len, b.ext_path, b.ext_dirs, b.stays, b.profile,
         v.q, v.dom_tc, v.dom_ext, v.expected_ext_a, v.expected_ext_b, v.expected_len_a, v.expected_len_b, v.partner_id,
-        v.window_start_day, v.window_end_day, v.min_total, v.premium_min,
+        v.window_start_day, v.window_end_day, v.min_total, v.premium_min, v.fx_codes, v.fx_micro,
         out, io.panic, vtac, proof);
     let verify_ms = t1.elapsed().as_millis() as u64;
     // A proof of a PANICKED run also "verifies" — it faithfully proves the guest

@@ -1,5 +1,5 @@
 //! Shared plumbing for the two verify services. The verify itself is the
-//! `jmpr-elite-tlsn-real` core (`verify_jmpr_elite_v2`); this crate only adds
+//! `jmpr-elite-tlsn-real` core (`verify_jmpr_elite`); this crate only adds
 //! (1) a client for the `rep-bundles` blob store, (2) an append-only JSONL
 //! verdict log that doubles as the replay registry, and (3) config from env.
 //!
@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
 
-pub use verify_core::{notary_from_hex, verify_jmpr_elite_v2, Policy, Verdict};
+pub use verify_core::{notary_from_hex, verify_jmpr_elite, Policy, Verdict};
 
 /// Everything both services need, read once from the environment.
 pub struct Config {
@@ -33,7 +33,7 @@ impl Config {
         if trusted.is_empty() { return Err(anyhow!("TRUSTED_NOTARY holds no valid x‖y hex key")); }
         Ok(Config {
             elf, trusted,
-            policy: Policy::jmpr_elite_v2(),
+            policy: Policy::jmpr_elite(),
             store_url: std::env::var("BUNDLE_STORE_URL").unwrap_or_else(|_| "https://rep-bundles.fly.dev".into()),
             store_token: std::env::var("BUNDLE_TOKEN").context("BUNDLE_TOKEN")?,
             log_path: std::env::var("VERDICT_LOG").unwrap_or_else(|_| "./data/verdicts.jsonl".into()).into(),
@@ -136,7 +136,7 @@ pub fn record(source: &str, bundle_id: &str, v: &Verdict) -> VerdictRecord {
 /// Run the (CPU-heavy, ~0.3 s) verify off the async runtime.
 pub async fn verify_blocking(cfg: &'static Config, bytes: Vec<u8>, fresh: HashSet<[u8; 16]>) -> Result<Verdict> {
     tokio::task::spawn_blocking(move || {
-        verify_jmpr_elite_v2(&bytes, &cfg.elf, &cfg.policy, &cfg.trusted, Config::now_day(), |u| !fresh.contains(u))
+        verify_jmpr_elite(&bytes, &cfg.elf, &cfg.policy, &cfg.trusted, Config::now_day(), |u| !fresh.contains(u))
             .map_err(|e| anyhow!(e))
     }).await?
 }
