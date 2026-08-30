@@ -17,6 +17,8 @@
 //! `is_fresh` predicate over attestation Uids and reports freshness as a check;
 //! the caller records the Uids only after a granted verdict.
 
+pub mod att;
+
 use rep_bundle::{sha256, AttestedSource, ProgramDescriptor, ProofBundle, PublicInputs};
 use serde::Serialize;
 

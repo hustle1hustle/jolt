@@ -4176,6 +4176,7 @@ dependencies = [
  "common",
  "hex",
  "hotel-tier-zk-guest",
+ "jmpr-elite-tlsn-real",
  "jmpr-elite-tlsn-real-guest",
  "jolt-inlines-secp256k1",
  "jolt-inlines-sha2",
@@ -4183,6 +4184,7 @@ dependencies = [
  "k256",
  "libc",
  "rep-bundle",
+ "thiserror 1.0.69",
  "uniffi",
 ]
 

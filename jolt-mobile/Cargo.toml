@@ -26,6 +26,9 @@ jolt-inlines-secp256k1 = { workspace = true, features = ["host"] }
 jolt-inlines-sha2 = { workspace = true, features = ["host"] }
 common = { path = "../common" }
 rep-bundle = { path = "../rep-bundle" }
+# att-JSON → V3Inputs assembler (host side of the jmpr-elite guest), see src/att.rs there
+jmpr-elite-tlsn-real = { path = "../examples/jmpr-elite-tlsn-real" }
+thiserror = "1"
 bincode.workspace = true
 libc = "0.2"
 uniffi = { version = "0.28", features = ["cli"] }
