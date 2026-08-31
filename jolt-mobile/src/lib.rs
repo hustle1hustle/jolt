@@ -356,8 +356,14 @@ fn src_to_source(s: &guest_v2::inputs::Src, ext_len: u64) -> rep_bundle::Atteste
 
 /// Assemble the guest inputs ON THE PHONE from two attestation records (the JSON
 /// `rep-prover::attestation_guest_json` emits right after `notarize_commit`):
-/// Booking as `att_a`, Airbnb as `att_b`. Policy constants are the JMPR pilot
-/// ones (cl. 3.1a ii+iii, USD-only FX table); the partner pins the same values.
+/// Booking as `att_a`, Airbnb as `att_b`.
+///
+/// The POLICY rides in as arguments — thresholds in cents and the FX table as
+/// `[["USD",1000000],["EUR",1080000],…]` (micro-USD per unit). They are public
+/// inputs to the guest, not part of the circuit, so changing them keeps the same
+/// `program_id`; the partner pins the identical values when it verifies. A
+/// currency absent from the table contributes 0 and can never be the premium
+/// booking — fail-closed, since a rate the circuit cannot audit must not count.
 /// `holder_secret` (32 B) never leaves the device; `partner_id` is public.
 /// Returns bincode(V3Inputs) for [`jmpr_tlsn_prove`]. Errors on any malformed
 /// record instead of panicking across the FFI.
@@ -370,13 +376,15 @@ pub enum JoltError {
 
 #[uniffi::export]
 pub fn jmpr_tlsn_inputs(att_a_json: String, att_b_json: String, holder_secret: Vec<u8>, partner_id: Vec<u8>,
-                        window_start_day: u64, window_end_day: u64) -> Result<Vec<u8>, JoltError> {
-    use jmpr_elite_tlsn_real::att::{att_from_json, build_inputs, fx_usd_only};
+                        window_start_day: u64, window_end_day: u64,
+                        min_total_cents: u64, premium_min_cents: u64, fx_json: String) -> Result<Vec<u8>, JoltError> {
+    use jmpr_elite_tlsn_real::att::{att_from_json, build_inputs, fx_table_from};
     let hs: [u8; 32] = holder_secret.as_slice().try_into().map_err(|_| JoltError::Input("holder_secret must be 32 bytes".into()))?;
     let pid: [u8; 32] = partner_id.as_slice().try_into().map_err(|_| JoltError::Input("partner_id must be 32 bytes".into()))?;
     let r = std::panic::catch_unwind(|| {
         let a = att_from_json(&att_a_json); let b = att_from_json(&att_b_json);
-        let v = build_inputs(&a, &b, hs, pid, window_start_day, window_end_day, 1_500_000, 200_000, fx_usd_only());
+        let fx = fx_table_from(&fx_json);
+        let v = build_inputs(&a, &b, hs, pid, window_start_day, window_end_day, min_total_cents, premium_min_cents, fx);
         bincode::serde::encode_to_vec(&v, rep_bundle::bincode_config()).expect("encode V3Inputs")
     });
     r.map_err(|e| JoltError::Input(match e.downcast_ref::<String>() { Some(s) => s.clone(), None => match e.downcast_ref::<&str>() { Some(s) => s.to_string(), None => "attestation record rejected".into() } }))
@@ -541,12 +549,20 @@ mod v3_inputs {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/jmpr-elite-tlsn-real/fixtures/");
         let a = std::fs::read_to_string(format!("{dir}att_booking_v3.json")).unwrap();
         let b = std::fs::read_to_string(format!("{dir}att_airbnb_v3.json")).unwrap();
-        let bytes = jmpr_tlsn_inputs(a.clone(), b.clone(), vec![9u8; 32], vec![0x4au8; 32], 20_089, 20_454).expect("assemble");
+        let usd = r#"[["USD",1000000]]"#.to_string();
+        let bytes = jmpr_tlsn_inputs(a.clone(), b.clone(), vec![9u8; 32], vec![0x4au8; 32], 20_089, 20_454, 1_500_000, 200_000, usd.clone()).expect("assemble");
         let v: guest_v2::inputs::V3Inputs = bincode::serde::decode_from_slice(&bytes, rep_bundle::bincode_config()).unwrap().0;
         assert_eq!((v.a.profile, v.b.profile, v.a.stays, v.b.stays), (1, 2, 3, 3));
         assert_eq!(&v.fx_codes[0][..3], b"USD");
-        assert!(jmpr_tlsn_inputs(a.clone(), b.clone(), vec![9u8; 31], vec![0x4au8; 32], 0, 1).is_err(), "short secret rejected");
-        assert!(jmpr_tlsn_inputs("{}".into(), b, vec![9u8; 32], vec![0x4au8; 32], 0, 1).is_err(), "malformed record rejected, not a panic");
+        assert!(jmpr_tlsn_inputs(a.clone(), b.clone(), vec![9u8; 31], vec![0x4au8; 32], 0, 1, 1, 1, usd.clone()).is_err(), "short secret rejected");
+        assert!(jmpr_tlsn_inputs("{}".into(), b.clone(), vec![9u8; 32], vec![0x4au8; 32], 0, 1, 1, 1, usd.clone()).is_err(), "malformed record rejected, not a panic");
+        // a multi-currency table lands in the inputs as the guest reads it
+        let multi = r#"[["USD",1000000],["EUR",1080000],["IDR",61]]"#.to_string();
+        let m = jmpr_tlsn_inputs(a, b, vec![9u8; 32], vec![0x4au8; 32], 20_089, 20_454, 200_000, 20_000, multi).expect("assemble multi");
+        let mv: guest_v2::inputs::V3Inputs = bincode::serde::decode_from_slice(&m, rep_bundle::bincode_config()).unwrap().0;
+        assert_eq!(&mv.fx_codes[1][..3], b"EUR");
+        assert_eq!(mv.fx_micro[2], 61);
+        assert_eq!((mv.min_total, mv.premium_min), (200_000, 20_000));
         if let Ok(elf) = std::env::var("JMPR_TLSN_ELF") {
             let r = jmpr_tlsn_prove(std::fs::read(elf).unwrap(), bytes);
             assert!(r.valid && !r.bundle.is_empty(), "prove from phone-assembled inputs");
