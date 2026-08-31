@@ -42,7 +42,10 @@ fn main() {
     let partner_id = [0x4au8; 32];
     let (ws, we) = (std::env::var("WINDOW_START").ok().and_then(|s| s.parse().ok()).unwrap_or(20_089u64),
                     std::env::var("WINDOW_END").ok().and_then(|s| s.parse().ok()).unwrap_or(20_454u64));
-    let (min_total, premium_min) = (1_500_000u64, 200_000u64);
+    // Policy: contract by default (cl. 3.1(a) ii+iii), overridable for a pilot cohort.
+    // Public inputs, so a different policy keeps the same program_id.
+    let envu = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (min_total, premium_min) = (envu("MIN_TOTAL_CENTS", 1_500_000), envu("PREMIUM_MIN_CENTS", 200_000));
     let (fx_codes, fx_micro) = fx_table();
     println!("input: 2 REAL tlsn a49dd637 attestations ({} p{} / {} p{}), records {} + {}, bcs {} + {} B, window [{ws}, {we})",
         a.host, a.profile, b.host, b.profile, a.stays, b.stays, tc_len(ranges_per_stay(a.profile) * a.stays as usize), tc_len(ranges_per_stay(b.profile) * b.stays as usize));

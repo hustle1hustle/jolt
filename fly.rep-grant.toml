@@ -14,6 +14,18 @@ primary_region = "fra"
   SERVICE = "rep-grant"
   BUNDLE_STORE_URL = "https://rep-bundles.fly.dev"
   VERDICT_LOG = "/data/verdicts.jsonl"
+  # Policy the verifier PINS (never the bundle's). Defaults are the contract —
+  # cl. 3.1(a) ii+iii, $15,000/yr with a $2,000 booking, USD only, 400-day window.
+  # These are public inputs, not circuit constants, so a different cohort does not
+  # change program_id; the verdict names the values it ran under.
+  #
+  # PILOT COHORT (2026-08-31): a smaller claim, so the flow can be shown on an
+  # account that does not clear the contract's bar — and so the pilot's own travel
+  # currencies count at all (a USD-only table zeroes every non-USD stay).
+  JMPR_MIN_TOTAL_CENTS = "200000"
+  JMPR_PREMIUM_MIN_CENTS = "20000"
+  JMPR_MAX_WINDOW_DAYS = "1100"
+  JMPR_FX = '[["USD",1000000],["EUR",1080000],["AED",272000],["MYR",212000],["THB",27700],["IDR",61]]'
 
 # grant log = replay registry; must survive redeploys
 [[mounts]]

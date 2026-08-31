@@ -19,6 +19,9 @@
 
 pub mod att;
 
+/// How many currencies the policy's FX table holds (the guest's own bound).
+pub const FX_N: usize = guest::FX_N;
+
 use rep_bundle::{sha256, AttestedSource, ProgramDescriptor, ProofBundle, PublicInputs};
 use serde::Serialize;
 

@@ -24,6 +24,46 @@ pub struct Config {
     pub log_path: PathBuf,
 }
 
+/// The partner's policy, from env, defaulting to the contract (cl. 3.1(a) ii+iii:
+/// $15,000 a year with one $2,000 booking, USD only, a window of at most 400 days).
+///
+/// These are the values the verifier pins and passes into the ZK verification —
+/// never the bundle's — so they decide what a proof is allowed to claim. They are
+/// public inputs to the guest, not part of the circuit, so a different policy does
+/// not change `program_id`: the same audited program can gate a pilot cohort and a
+/// demo cohort, and the verdict names which one it ran under.
+///
+///   JMPR_MIN_TOTAL_CENTS   annual spend threshold, cents (default 1_500_000)
+///   JMPR_PREMIUM_MIN_CENTS single-booking threshold, cents (default 200_000)
+///   JMPR_MAX_WINDOW_DAYS   longest window accepted (default 400)
+///   JMPR_FX                [["USD",1000000],["EUR",1080000],…] micro-USD per unit
+fn policy_from_env() -> Result<Policy> {
+    let mut p = Policy::jmpr_elite();
+    let num = |k: &str| -> Result<Option<u64>> {
+        match std::env::var(k) {
+            Ok(v) if !v.is_empty() => Ok(Some(v.trim().parse().with_context(|| format!("{k} must be a number"))?)),
+            _ => Ok(None),
+        }
+    };
+    if let Some(v) = num("JMPR_MIN_TOTAL_CENTS")? { p.min_total_cents = v; }
+    if let Some(v) = num("JMPR_PREMIUM_MIN_CENTS")? { p.premium_min_cents = v; }
+    if let Some(v) = num("JMPR_MAX_WINDOW_DAYS")? { p.max_window_days = v; }
+    if let Ok(fx) = std::env::var("JMPR_FX") {
+        if !fx.trim().is_empty() {
+            let rows: Vec<(String, u64)> = serde_json::from_str(&fx).context("JMPR_FX json")?;
+            if rows.len() > verify_core::FX_N { return Err(anyhow!("JMPR_FX holds more than {} rows", verify_core::FX_N)); }
+            let (mut codes, mut micro) = ([[0u8; 4]; verify_core::FX_N], [0u64; verify_core::FX_N]);
+            for (i, (c, m)) in rows.iter().enumerate() {
+                if c.len() != 3 { return Err(anyhow!("JMPR_FX currency {c} is not 3 letters")); }
+                codes[i][..3].copy_from_slice(c.as_bytes());
+                micro[i] = *m;
+            }
+            p.fx_codes = codes; p.fx_micro = micro;
+        }
+    }
+    Ok(p)
+}
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         let elf_path = std::env::var("ELF_PATH").context("ELF_PATH")?;
@@ -33,7 +73,7 @@ impl Config {
         if trusted.is_empty() { return Err(anyhow!("TRUSTED_NOTARY holds no valid x‖y hex key")); }
         Ok(Config {
             elf, trusted,
-            policy: Policy::jmpr_elite(),
+            policy: policy_from_env()?,
             store_url: std::env::var("BUNDLE_STORE_URL").unwrap_or_else(|_| "https://rep-bundles.fly.dev".into()),
             store_token: std::env::var("BUNDLE_TOKEN").context("BUNDLE_TOKEN")?,
             log_path: std::env::var("VERDICT_LOG").unwrap_or_else(|_| "./data/verdicts.jsonl".into()).into(),
