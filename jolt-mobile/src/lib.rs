@@ -392,6 +392,28 @@ pub fn jmpr_tlsn_inputs(att_a_json: String, att_b_json: String, holder_secret: V
 
 /// Prove + verify + bundle from assembled inputs. Same body as the selftest —
 /// the selftest IS this path on bundled inputs.
+/// What the predicate WOULD see, computed outside the circuit from the same
+/// inputs. A `valid=false` proof is a correct answer with no explanation; this
+/// says what the account was short of (aggregate only — never a single amount).
+#[uniffi::export]
+pub fn jmpr_tlsn_preflight(inputs: Vec<u8>) -> String {
+    use guest_v2::inputs::V3Inputs;
+    let Ok((v, _)) = bincode::serde::decode_from_slice::<V3Inputs, _>(&inputs, rep_bundle::bincode_config()) else {
+        return "preflight: inputs do not decode".into();
+    };
+    let s = guest_v2::preflight::run(&v);
+    format!(
+        "records={} in_window={} unpriced={} total=${:.2} max=${:.2} need_total=${:.2} need_premium=${:.2} window=[{},{}) days_seen=[{},{}] => {}",
+        s.records, s.in_window, s.unpriced,
+        s.total_usd_cents as f64 / 100.0, s.max_usd_cents as f64 / 100.0,
+        v.min_total as f64 / 100.0, v.premium_min as f64 / 100.0,
+        v.window_start_day, v.window_end_day, s.first_day, s.last_day,
+        if s.total_usd_cents >= v.min_total && s.max_usd_cents >= v.premium_min { "PASS" }
+        else if s.total_usd_cents < v.min_total { "FAIL: total below min" }
+        else { "FAIL: no premium booking" },
+    )
+}
+
 #[uniffi::export]
 pub fn jmpr_tlsn_prove(elf: Vec<u8>, inputs: Vec<u8>) -> JoltProof { jmpr_tlsn_selftest(elf, inputs) }
 

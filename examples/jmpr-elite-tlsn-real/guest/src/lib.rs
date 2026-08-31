@@ -507,3 +507,85 @@ pub mod inputs {
         pub fx_codes: [[u8; 4]; FX_N], pub fx_micro: [u64; FX_N],
     }
 }
+
+/// Host-only PREFLIGHT: the predicate's arithmetic, outside the circuit.
+///
+/// A `valid=false` proof is a correct answer with no explanation — the guest
+/// panics and that is all a caller learns. This runs the same parse, the same FX
+/// table and the same window on the same inputs and reports the aggregate, so a
+/// failing account can be told what it was short of. Excluded from the guest
+/// build (`cfg(not(feature = "guest"))`), so the ELF and `program_id` are
+/// untouched by its presence.
+#[cfg(not(feature = "guest"))]
+pub mod preflight {
+    use super::*;
+
+    pub struct Summary {
+        pub records: usize,
+        pub in_window: usize,
+        pub total_usd_cents: u64,
+        pub max_usd_cents: u64,
+        pub unpriced: usize,
+        pub first_day: u64,
+        pub last_day: u64,
+    }
+
+    fn one(src: &inputs::Src, fx_codes: &[[u8; 4]; FX_N], fx_micro: &[u64; FX_N],
+           ws: u64, we: u64, out: &mut Summary) {
+        let stays = src.stays as usize;
+        let rps = ranges_per_stay(src.profile);
+        if rps == 0 || stays == 0 { return; }
+        // the RangeSet lengths, exactly as the guest reads them
+        let tcb = |i: usize| src.tc_bcs[i / 32][i % 32];
+        let tc_u64 = |at: usize| { let mut v = 0u64; for i in 0..8 { v |= (tcb(at + i) as u64) << (8 * i); } v };
+        let n = rps * stays;
+        let mut lens = vec![0usize; n];
+        let mut dlen = 0usize;
+        for i in 0..n {
+            let (st, en) = (tc_u64(3 + 16 * i), tc_u64(11 + 16 * i));
+            lens[i] = (en - st) as usize; dlen += lens[i];
+        }
+        let mut pre = vec![0u8; dlen];
+        for i in 0..dlen { pre[i] = src.bytes[i / 512][(i % 512) / 32][i % 32]; }
+        let mut off = 0usize;
+        for k in 0..stays {
+            let (cents, day) = if src.profile == PROFILE_BOOKING {
+                let w = &pre[off..off + lens[k]];
+                off += lens[k];
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_booking_window(w))) {
+                    Ok((c, ccy, d)) => {
+                        let usd = fx(c, &ccy, fx_codes, fx_micro);
+                        if usd == 0 { out.unpriced += 1; }
+                        (usd, d)
+                    }
+                    Err(_) => continue,
+                }
+            } else {
+                let (l1, l2, l3) = (lens[3 * k], lens[3 * k + 1], lens[3 * k + 2]);
+                let r1 = &pre[off..off + l1];
+                let d3 = &pre[off + l1 + l2 + AB_R3_PREFIX.len()..off + l1 + l2 + l3];
+                off += l1 + l2 + l3;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (parse_airbnb_r1(r1), parse_date(d3)))) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                }
+            };
+            out.records += 1;
+            if out.first_day == 0 || day < out.first_day { out.first_day = day; }
+            if day > out.last_day { out.last_day = day; }
+            if day >= ws && day < we {
+                out.in_window += 1;
+                out.total_usd_cents += cents;
+                if cents > out.max_usd_cents { out.max_usd_cents = cents; }
+            }
+        }
+    }
+
+    /// Runs both sources and returns the aggregate the predicate would see.
+    pub fn run(v: &inputs::V3Inputs) -> Summary {
+        let mut out = Summary { records: 0, in_window: 0, total_usd_cents: 0, max_usd_cents: 0, unpriced: 0, first_day: 0, last_day: 0 };
+        one(&v.a, &v.fx_codes, &v.fx_micro, v.window_start_day, v.window_end_day, &mut out);
+        one(&v.b, &v.fx_codes, &v.fx_micro, v.window_start_day, v.window_end_day, &mut out);
+        out
+    }
+}
