@@ -311,13 +311,28 @@ fn one(
             let (l1, l2, l3) = (lens[3 * k], lens[3 * k + 1], lens[3 * k + 2]);
             let (s1, s2, s3) = (starts[3 * k], starts[3 * k + 1], starts[3 * k + 2]);
             if k > 0 && s1 - prev_r1 < AB_NODE_MIN { panic!("band"); }
-            if s2 - s1 < AB_R2_BAND.0 || s2 - s1 > AB_R2_BAND.1 { panic!("band"); }
-            if s3 - s1 < AB_R3_BAND.0 || s3 - s1 > AB_R3_BAND.1 { panic!("band"); }
             let cents = parse_airbnb_r1(&pre[off..off + l1]);
-            assert_key(&pre[off + l1..off + l1 + l2], AB_R2);
-            if l3 != AB_R3_PREFIX.len() + 10 { panic!("bad key len"); }
-            assert_key(&pre[off + l1 + l2..off + l1 + l2 + AB_R3_PREFIX.len()], AB_R3_PREFIX);
-            let d = parse_date(&pre[off + l1 + l2 + AB_R3_PREFIX.len()..off + l1 + l2 + l3]);
+            // R2 and R3 arrive in POSITION order (a RangeSet is ascending), and in a
+            // real transaction node `transaction_status` and `ts_process_after` can
+            // appear either way round — their measured offset bands overlap. So each
+            // segment is identified by its own key, not by which slot it landed in;
+            // exactly one status and one timestamp must be present, and each band is
+            // then applied to the field it actually belongs to.
+            let (o2, o3) = (off + l1, off + l1 + l2);
+            let b_is_status = l2 == AB_R2.len() && key_at(&pre[o2..o2 + l2], 0, AB_R2);
+            let c_is_status = l3 == AB_R2.len() && key_at(&pre[o3..o3 + l3], 0, AB_R2);
+            let (status_start, ts_start, ts_at, ts_len) = if b_is_status && !c_is_status {
+                (s2, s3, o3, l3)
+            } else if c_is_status && !b_is_status {
+                (s3, s2, o2, l2)
+            } else {
+                panic!("bad key");
+            };
+            if ts_len != AB_R3_PREFIX.len() + 10 { panic!("bad key len"); }
+            assert_key(&pre[ts_at..ts_at + AB_R3_PREFIX.len()], AB_R3_PREFIX);
+            if status_start - s1 < AB_R2_BAND.0 || status_start - s1 > AB_R2_BAND.1 { panic!("band"); }
+            if ts_start - s1 < AB_R3_BAND.0 || ts_start - s1 > AB_R3_BAND.1 { panic!("band"); }
+            let d = parse_date(&pre[ts_at + AB_R3_PREFIX.len()..ts_at + ts_len]);
             usd[k] = cents; day[k] = d;                   // Airbnb: USD pinned in R1
             prev_r1 = s1; off += l1 + l2 + l3; k += 1;
         }
@@ -566,7 +581,11 @@ pub mod preflight {
             } else {
                 let (l1, l2, l3) = (lens[3 * k], lens[3 * k + 1], lens[3 * k + 2]);
                 let r1 = &pre[off..off + l1];
-                let d3 = &pre[off + l1 + l2 + AB_R3_PREFIX.len()..off + l1 + l2 + l3];
+                // same identify-by-key rule as the circuit
+                let (o2, o3) = (off + l1, off + l1 + l2);
+                let b_is_status = l2 == AB_R2.len() && &pre[o2..o2 + l2] == AB_R2;
+                let (ts_at, ts_len) = if b_is_status { (o3, l3) } else { (o2, l2) };
+                let d3 = &pre[ts_at + AB_R3_PREFIX.len()..ts_at + ts_len];
                 off += l1 + l2 + l3;
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (parse_airbnb_r1(r1), parse_date(d3)))) {
                     Ok(v) => v,
