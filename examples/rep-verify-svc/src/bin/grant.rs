@@ -99,5 +99,8 @@ async fn grant(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> 
         Err(e) => return (StatusCode::BAD_GATEWAY, Json(json!({"granted": false, "reason": format!("partner grant failed: {e}"), "bundle_id": bundle_id}))),
     };
     let _ = log.append(&record("grant", &bundle_id, &verdict));
-    (StatusCode::OK, Json(json!({"granted": true, "grant_key": gk, "bundle_id": bundle_id, "program_id": verdict.program_id, "partner": partner, "verify_ms": verdict.verify_ms})))
+    // `predicate` rides along on SUCCESS too, not only on a denial: the caller has
+    // to be able to say WHAT was granted (which cohort's thresholds, which window),
+    // and the verifier's own wording is the only trustworthy source for it.
+    (StatusCode::OK, Json(json!({"granted": true, "grant_key": gk, "bundle_id": bundle_id, "program_id": verdict.program_id, "predicate": verdict.predicate, "partner": partner, "verify_ms": verdict.verify_ms})))
 }
