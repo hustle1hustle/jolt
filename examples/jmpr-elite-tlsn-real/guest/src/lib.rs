@@ -522,6 +522,9 @@ pub mod preflight {
 
     pub struct Summary {
         pub records: usize,
+        pub parse_failed: usize,
+        pub a_records: usize,
+        pub b_records: usize,
         pub in_window: usize,
         pub total_usd_cents: u64,
         pub max_usd_cents: u64,
@@ -558,7 +561,7 @@ pub mod preflight {
                         if usd == 0 { out.unpriced += 1; }
                         (usd, d)
                     }
-                    Err(_) => continue,
+                    Err(_) => { out.parse_failed += 1; continue; }
                 }
             } else {
                 let (l1, l2, l3) = (lens[3 * k], lens[3 * k + 1], lens[3 * k + 2]);
@@ -567,10 +570,11 @@ pub mod preflight {
                 off += l1 + l2 + l3;
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (parse_airbnb_r1(r1), parse_date(d3)))) {
                     Ok(v) => v,
-                    Err(_) => continue,
+                    Err(_) => { out.parse_failed += 1; continue; }
                 }
             };
             out.records += 1;
+            if src.profile == PROFILE_BOOKING { out.a_records += 1; } else { out.b_records += 1; }
             if out.first_day == 0 || day < out.first_day { out.first_day = day; }
             if day > out.last_day { out.last_day = day; }
             if day >= ws && day < we {
@@ -583,7 +587,7 @@ pub mod preflight {
 
     /// Runs both sources and returns the aggregate the predicate would see.
     pub fn run(v: &inputs::V3Inputs) -> Summary {
-        let mut out = Summary { records: 0, in_window: 0, total_usd_cents: 0, max_usd_cents: 0, unpriced: 0, first_day: 0, last_day: 0 };
+        let mut out = Summary { records: 0, parse_failed: 0, a_records: 0, b_records: 0, in_window: 0, total_usd_cents: 0, max_usd_cents: 0, unpriced: 0, first_day: 0, last_day: 0 };
         one(&v.a, &v.fx_codes, &v.fx_micro, v.window_start_day, v.window_end_day, &mut out);
         one(&v.b, &v.fx_codes, &v.fx_micro, v.window_start_day, v.window_end_day, &mut out);
         out

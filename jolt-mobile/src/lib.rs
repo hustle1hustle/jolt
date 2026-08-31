@@ -403,8 +403,8 @@ pub fn jmpr_tlsn_preflight(inputs: Vec<u8>) -> String {
     };
     let s = guest_v2::preflight::run(&v);
     format!(
-        "records={} in_window={} unpriced={} total=${:.2} max=${:.2} need_total=${:.2} need_premium=${:.2} window=[{},{}) days_seen=[{},{}] => {}",
-        s.records, s.in_window, s.unpriced,
+        "records={} (booking={} airbnb={} unparsed={}) in_window={} unpriced={} total=${:.2} max=${:.2} need_total=${:.2} need_premium=${:.2} window=[{},{}) days_seen=[{},{}] => {}",
+        s.records, s.a_records, s.b_records, s.parse_failed, s.in_window, s.unpriced,
         s.total_usd_cents as f64 / 100.0, s.max_usd_cents as f64 / 100.0,
         v.min_total as f64 / 100.0, v.premium_min as f64 / 100.0,
         v.window_start_day, v.window_end_day, s.first_day, s.last_day,
