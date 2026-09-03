@@ -64,7 +64,14 @@ pub const PROFILE_AIRBNB: u64 = 2;
 pub const BK_WINDOW_MAX: usize = 768;
 pub const K_START: &[u8] = b"\"startDateTime\":\"";
 pub const K_END: &[u8] = b"\"endDateTime\":\"";
-pub const K_PRICE: &[u8] = b"\"price\":{\"__typename\":\"Price\",";
+/// The price object's OPENING only. Its fields arrive in any order — a live
+/// MyTrips payload put `__typename` first in 4 of 10 reservations and elsewhere
+/// in the rest, and an anchor that demanded the typed prefix silently found only
+/// those 4 (measured on device 2026-09-03: records=10 anchors=4). The type is
+/// still required, just not required to come first: `K_TYPENAME_PRICE` must
+/// appear inside the object.
+pub const K_PRICE: &[u8] = b"\"price\":{";
+pub const K_TYPENAME_PRICE: &[u8] = b"\"__typename\":\"Price\"";
 pub const K_AMOUNT: &[u8] = b"\"amount\":";
 pub const K_CURRENCY: &[u8] = b"\"currency\":\"";
 // Airbnb GuestPaymentHistory: three ranges per transaction node.
@@ -372,6 +379,14 @@ fn parse_booking_window(w: &[u8]) -> (u64, [u8; 3], u64) {
         j += 1;
     }
     if pa < pp || pa > close || pc < pp || pc > close { panic!("amount outside price"); }
+    // the object must still be a Price, wherever its __typename sits inside
+    let mut typed = false;
+    let mut t = pp + K_PRICE.len();
+    while t + K_TYPENAME_PRICE.len() <= close {
+        if key_at(w, t, K_TYPENAME_PRICE) { typed = true; break; }
+        t += 1;
+    }
+    if !typed { panic!("price object"); }
     let start_day = parse_date(&w[ps + K_START.len()..ps + K_START.len() + 10]);
     let end_day = parse_date(&w[pe + K_END.len()..pe + K_END.len() + 10]);
     if end_day <= start_day || end_day - start_day > 365 { panic!("nights"); }
