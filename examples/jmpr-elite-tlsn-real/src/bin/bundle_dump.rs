@@ -39,5 +39,28 @@ fn main() {
             println!("    tc_bcs      {} rows ({} B)  — commitment bcs incl. its 32-B hash", s.tc_bcs_rows.len(), s.tc_bcs_rows.len()*32);
             println!("    tc_path     {} nodes  dirs {:?}", s.tc_path.len(), s.tc_dirs);
         }
+    } else if let PublicInputs::JmprEliteV3 { subject_pairwise, partner_id, a, b: bb, profile_a, profile_b, notary_q, window_start_day, window_end_day, min_total_cents, premium_min_cents, fx_codes, fx_micro } = &b.inputs {
+        // The v3 layout: what the partner can see without any private byte. The
+        // record COUNT per source is public (RangeSet under the notary's signature);
+        // amounts, dates and nights are not. Reading "4+6" here on 2026-09-04 was what
+        // told a reinstalled phone apart from a broken guest.
+        println!("inputs.JmprEliteV3");
+        println!("  subject_pairwise {}", hx(subject_pairwise));
+        println!("  partner_id       {}", hx(partner_id));
+        println!("  notary_q (limbs) {:?}", notary_q);
+        println!("  window           days [{}, {})   min_total ${:.2}  premium_min ${:.2}",
+                 window_start_day, window_end_day, *min_total_cents as f64 / 100.0, *premium_min_cents as f64 / 100.0);
+        let fx: Vec<String> = fx_codes.iter().zip(fx_micro.iter())
+            .filter(|(c, _)| c[0] != 0)
+            .map(|(c, m)| format!("{}={:.4}", String::from_utf8_lossy(&c[..3]), *m as f64 / 1e6)).collect();
+        println!("  fx               {}", fx.join(" "));
+        for (tag, s, prof) in [("A", a, profile_a), ("B", bb, profile_b)] {
+            let name = match prof { 1 => "booking", 2 => "airbnb", _ => "?" };
+            println!("  source {tag}  profile {prof} ({name})");
+            println!("    uid         {}", hx(&s.uid));
+            println!("    stays       {}   (count only — amounts/nights/dates are NOT in the bundle)", s.stays);
+            println!("    rep.host    {:?} ({} B)", String::from_utf8_lossy(&s.ext_bcs[..s.ext_len as usize]), s.ext_len);
+            println!("    tc_bcs      {} rows ({} B)", s.tc_bcs_rows.len(), s.tc_bcs_rows.len() * 32);
+        }
     } else { println!("inputs        {:?}", b.program.predicate); }
 }
